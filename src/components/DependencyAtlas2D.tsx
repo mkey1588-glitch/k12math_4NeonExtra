@@ -11,6 +11,7 @@ import {
   isConceptUnlocked,
 } from '../data/curriculumIndex';
 import { COGNITIVE_STAGES, MATH_DOMAINS, STAGE_ORDER } from '../data/stagesAndDomains';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 
@@ -273,7 +274,7 @@ export const DependencyAtlas2D: React.FC<DependencyAtlas2DProps> = ({
               const isDesc = descendants.has(c.id);
               const visible = matchesFilter(c);
               const domain = MATH_DOMAINS[c.domain];
-              const stars = progress.concepts[c.id]?.stars ?? 0;
+              const stars = getConceptAssessedStars(progress, c.id);
               const unlocked = isConceptUnlocked(c.id, progress);
 
               const borderCol = isSelected
@@ -482,7 +483,7 @@ export const DependencyAtlas2D: React.FC<DependencyAtlas2DProps> = ({
                 <Star
                   key={s}
                   className={`w-3.5 h-3.5 ${
-                    s <= (progress.concepts[selected.id]?.stars ?? 0)
+                    s <= getConceptAssessedStars(progress, selected.id)
                       ? 'text-amber-400 fill-amber-400'
                       : 'text-slate-600'
                   }`}

@@ -25,6 +25,10 @@ export type GradeLevel =
 
 export type ExplanationLens = 'concrete' | 'visual' | 'formal';
 
+export type ProfileMode = 'learner' | 'demo';
+
+export type BuilderAttemptStatus = 'not_attempted' | 'skipped' | 'incorrect' | 'correct';
+
 export type SpatialLab3DType =
   | 'counting-blocks'
   | 'fraction-sculptor'
@@ -128,13 +132,26 @@ export interface InteractiveQuestion {
 }
 
 export interface BuilderChallengeConfig {
-  mode: 'count' | 'ten-frame' | 'array' | 'fraction' | 'balance' | 'line-match' | 'parabola-match' | 'wave-match' | 'derivative-match';
+  mode:
+    | 'count'
+    | 'ten-frame'
+    | 'array'
+    | 'fraction'
+    | 'balance'
+    | 'line-match'
+    | 'parabola-match'
+    | 'wave-match'
+    | 'derivative-match';
   instruction: string;
   storyContext: string;
   targets: Record<string, number>;
   initial?: Record<string, number>;
   hint: string;
   successNote: string;
+  /** Optional explicit unit label (e.g., "sixths") for fraction tasks */
+  requestedUnit?: string;
+  /** Optional reference equivalent fraction (e.g., 2/3 expressed in sixths -> 4/6) */
+  sourceFraction?: { num: number; den: number };
 }
 
 export interface ConceptNode {
@@ -180,20 +197,67 @@ export interface ConceptNode {
   };
 }
 
+export interface ChallengeEvidenceInput {
+  attemptId: string;
+  builderStatus: BuilderAttemptStatus;
+  missionCorrectCount: number;
+  missionTotalCount: number;
+  score: number;
+  completedAt?: number;
+}
+
+export type ChallengeOutcomeKind = 'no_evidence' | 'practice_only' | 'mastered';
+
+export interface ChallengeEvidenceRecord {
+  attemptId: string;
+  builderStatus: BuilderAttemptStatus;
+  missionCorrectCount: number;
+  missionTotalCount: number;
+  totalCorrect: number;
+  totalItems: number;
+  score: number;
+  assessedStars: number;
+  outcome: ChallengeOutcomeKind;
+  masteryXpAwarded: number;
+  practiceXpAwarded: number;
+  firstMasteryBonusAwarded: boolean;
+  completedAt: number;
+}
+
 export interface ConceptProgress {
   completedLenses: ExplanationLens[];
   explored3D: boolean;
   explored2D: boolean;
-  stars: number; // 0..3
+  /** Verified assessed mastery stars (0..3). Never populated without mathematical evidence. */
+  stars: number;
+  assessedStars: number;
   bestScore: number;
+  /** Total completed challenge submissions (including zero-evidence and practice runs). */
   attempts: number;
+  /** Runs that met assessed mastery threshold (assessedStars >= 1). */
+  assessedAttempts: number;
+  /** Runs completed without earning mastery (score === 0 or below mastery threshold). */
+  practiceCompletions: number;
+  firstMasteryBonusClaimed: boolean;
+  practiceRewardClaimed: boolean;
+  highestRewardedStars: number;
+  highestRewardedScore: number;
+  /** Set when migrated from a legacy v1 record lacking verifiable mastery evidence. */
+  legacyPracticeOnly?: boolean;
+  lastEvidence?: ChallengeEvidenceRecord;
+  processedAttemptIds?: string[];
   lastPlayedAt?: number;
 }
 
 export interface GameProgressState {
+  schemaVersion: 2;
+  profileMode: ProfileMode;
+  /** Total XP = practiceXp + masteryXp */
   xp: number;
+  practiceXp: number;
+  masteryXp: number;
   streakDays: number;
-  explorerMode: boolean; // When true, all K-12 nodes are unlocked to explore freely
+  explorerMode: boolean;
   muted: boolean;
   selectedStageFilter: CognitiveStageId | 'all';
   selectedDomainFilter: MathDomainId | 'all';

@@ -1,6 +1,17 @@
 import React from 'react';
-import { Award, Star, Sparkles, Compass, ArrowRight, Layers, CheckCircle2 } from 'lucide-react';
-import type { ConceptNode, GameProgressState } from '../types/curriculum';
+import {
+  Award,
+  Star,
+  Sparkles,
+  Compass,
+  ArrowRight,
+  Layers,
+  CheckCircle2,
+  FlaskConical,
+  UserCheck,
+  RotateCcw,
+} from 'lucide-react';
+import type { ConceptNode, GameProgressState, ProfileMode } from '../types/curriculum';
 import { ALL_CONCEPTS, getRecommendedNextConcepts } from '../data/curriculumIndex';
 import {
   COGNITIVE_STAGES,
@@ -9,6 +20,7 @@ import {
   STAGE_ORDER,
   getRankForXp,
 } from '../data/stagesAndDomains';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { StageCompanion } from './StageCompanion';
 import { soundEngine } from '../audio/soundEngine';
 
@@ -16,16 +28,19 @@ interface MasteryDashboardProps {
   progress: GameProgressState;
   totalStars: number;
   masteredCount: number;
+  totalAttempts: number;
   onSelectConcept: (c: ConceptNode) => void;
+  onSwitchProfileMode: (mode: ProfileMode) => void;
+  onResetDemoProfile: () => void;
 }
 
 const BADGE_CATALOG = [
-  { id: 'first-spark', title: 'First Starlight', desc: 'Began the K–12 Mathematics Odyssey' },
-  { id: 'multi-lens-thinker', title: 'Multi-Lens Thinker', desc: 'Explored Concrete, Visual & Formal lenses on a topic' },
+  { id: 'first-spark', title: 'First Assessed Mastery', desc: 'Earned your first verified mastery star' },
+  { id: 'multi-lens-thinker', title: 'Multi-Lens Thinker', desc: 'Reviewed Concrete, Visual & Formal lenses on a topic' },
   { id: 'spatial-sculptor', title: '3D Spatial Sculptor', desc: 'Manipulated an interactive Three.js 3D Math Lab' },
-  { id: 'motion-watcher', title: 'Motion Visualist', desc: 'Explored a 2D Motion Studio proof animation' },
-  { id: 'perfect-constellation', title: '3-Star Mastery', desc: 'Aced a Concept Arena with 3/3 Stars' },
-  { id: 'k12-voyager', title: 'K–12 Voyager', desc: 'Mastered 5 or more concepts across the galaxy' },
+  { id: 'motion-watcher', title: 'Motion Visualist', desc: 'Interacted with a 2D Motion Studio visualization' },
+  { id: 'perfect-constellation', title: '3-Star Mastery', desc: 'Aced a Concept Arena with 3/3 Assessed Stars' },
+  { id: 'k12-voyager', title: 'K–12 Voyager', desc: 'Mastered 5 or more concepts with verified stars' },
   { id: 'grand-architect', title: 'Grand Lumina Architect', desc: 'Mastered 12+ concepts across domains' },
 ];
 
@@ -33,7 +48,10 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
   progress,
   totalStars,
   masteredCount,
+  totalAttempts,
   onSelectConcept,
+  onSwitchProfileMode,
+  onResetDemoProfile,
 }) => {
   const { current: rank, next: nextRank } = getRankForXp(progress.xp);
   const recommended = getRecommendedNextConcepts(progress);
@@ -41,29 +59,54 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
   const xpPct = nextRank
     ? Math.min(100, Math.round(((progress.xp - rank.minXp) / (nextRank.minXp - rank.minXp)) * 100))
     : 100;
+  const isDemo = progress.profileMode === 'demo';
 
   return (
     <div className="space-y-6 pb-8">
       {/* Hero Scholar Banner */}
       <div className="glass-panel rounded-3xl p-6 grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-6 items-center border border-white/12">
         <div className="space-y-3">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-xs font-bold text-amber-300">
-            <Award className="w-3.5 h-3.5" />
-            Cognitive Mastery & Educator Atlas
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-xs font-bold text-amber-300">
+              <Award className="w-3.5 h-3.5" aria-hidden="true" />
+              Cognitive Mastery & Educator Atlas
+            </span>
+            <span
+              data-testid="dashboard-profile-badge"
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                isDemo
+                  ? 'bg-violet-500/20 border-violet-400/40 text-violet-200'
+                  : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+              }`}
+            >
+              {isDemo ? (
+                <>
+                  <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" /> Sample Demo Profile
+                </>
+              ) : (
+                <>
+                  <UserCheck className="w-3.5 h-3.5" aria-hidden="true" /> Learner Profile
+                </>
+              )}
+            </span>
           </div>
+
           <h1 className="text-3xl font-bold text-white">
             {rank.icon} {rank.title}
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Tracking conceptual depth across all <strong>39 K–12 mathematical topics</strong>, four Piagetian/Bruner cognitive developmental stages, and six interconnected domains.
+            Assessed mastery stars require verified mathematical evidence across all{' '}
+            <strong>39 K–12 topics</strong>. Exploration and incomplete attempts are tracked separately as practice.
           </p>
 
-          {/* XP Progress */}
+          {/* XP Progress & Practice vs Mastery Split */}
           <div className="space-y-1.5 pt-1 max-w-lg">
-            <div className="flex justify-between text-xs">
-              <span className="font-mono-math text-sky-300 font-bold">{progress.xp} XP Earned</span>
+            <div className="flex flex-wrap justify-between gap-2 text-xs">
+              <span data-testid="dashboard-xp" className="font-mono-math text-sky-300 font-bold">
+                {progress.xp} XP Total ({progress.masteryXp} Mastery · {progress.practiceXp} Practice)
+              </span>
               <span className="text-slate-400">
-                {nextRank ? `${nextRank.minXp - progress.xp} XP to ${nextRank.title}` : 'Maximum Scholar Rank Achieved!'}
+                {nextRank ? `${nextRank.minXp - progress.xp} XP to ${nextRank.title}` : 'Maximum Scholar Rank!'}
               </span>
             </div>
             <div className="h-2.5 rounded-full bg-slate-900 overflow-hidden border border-white/10">
@@ -73,23 +116,65 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
               />
             </div>
           </div>
+
+          {/* Separate Demo Showcase Profile Switcher */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {isDemo ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSwitchProfileMode('learner')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
+                >
+                  Switch to Learner Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetDemoProfile}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> Reset Demo Data
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSwitchProfileMode('demo')}
+                className="px-3.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+              >
+                <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
+                Explore Sample Demo Profile (Isolated)
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Summary KPI Cards */}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3">
           <div className="rounded-2xl bg-slate-950/75 border border-amber-400/25 p-4 text-center">
-            <Star className="w-5 h-5 text-amber-400 fill-amber-400 mx-auto mb-1" />
-            <div className="text-2xl font-extrabold text-white font-mono-math">{totalStars}</div>
-            <div className="text-[11px] text-slate-400">of {maxStars} Stars</div>
+            <Star className="w-5 h-5 text-amber-400 fill-amber-400 mx-auto mb-1" aria-hidden="true" />
+            <div data-testid="dashboard-stars" className="text-2xl font-extrabold text-white font-mono-math">
+              {totalStars}
+            </div>
+            <div className="text-[11px] text-slate-400">of {maxStars} Assessed Stars</div>
           </div>
           <div className="rounded-2xl bg-slate-950/75 border border-emerald-400/25 p-4 text-center">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 mx-auto mb-1" />
-            <div className="text-2xl font-extrabold text-white font-mono-math">{masteredCount}</div>
-            <div className="text-[11px] text-slate-400">of {ALL_CONCEPTS.length} Topics</div>
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 mx-auto mb-1" aria-hidden="true" />
+            <div data-testid="dashboard-mastered" className="text-2xl font-extrabold text-white font-mono-math">
+              {masteredCount}
+            </div>
+            <div className="text-[11px] text-slate-400">of {ALL_CONCEPTS.length} Mastered</div>
+          </div>
+          <div className="rounded-2xl bg-slate-950/75 border border-sky-400/25 p-4 text-center">
+            <Compass className="w-5 h-5 text-sky-400 mx-auto mb-1" aria-hidden="true" />
+            <div data-testid="dashboard-attempts" className="text-2xl font-extrabold text-white font-mono-math">
+              {totalAttempts}
+            </div>
+            <div className="text-[11px] text-slate-400">Completed Attempts</div>
           </div>
           <div className="rounded-2xl bg-slate-950/75 border border-violet-400/25 p-4 text-center">
-            <Sparkles className="w-5 h-5 text-violet-400 mx-auto mb-1" />
-            <div className="text-2xl font-extrabold text-white font-mono-math">
+            <Sparkles className="w-5 h-5 text-violet-400 mx-auto mb-1" aria-hidden="true" />
+            <div data-testid="dashboard-badges" className="text-2xl font-extrabold text-white font-mono-math">
               {progress.unlockedBadges.length}
             </div>
             <div className="text-[11px] text-slate-400">of {BADGE_CATALOG.length} Badges</div>
@@ -97,10 +182,10 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
         </div>
       </div>
 
-      {/* Recommended Next Frontier (Dependency-Aware!) */}
+      {/* Recommended Next Frontier (Strictly Dependency-Aware via Assessed Mastery!) */}
       <div className="glass-panel rounded-3xl p-5 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
-          <Compass className="w-4 h-4" />
+          <Compass className="w-4 h-4" aria-hidden="true" />
           Dependency-Ready Recommended Next Steps
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -109,11 +194,12 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
             return (
               <button
                 key={c.id}
+                type="button"
                 onClick={() => {
                   soundEngine.playPortalOpen();
                   onSelectConcept(c);
                 }}
-                className="glass-card rounded-2xl p-4 text-left hover:border-amber-400/45 transition cursor-pointer flex flex-col justify-between gap-3"
+                className="glass-card rounded-2xl p-4 text-left hover:border-amber-400/45 transition cursor-pointer flex flex-col justify-between gap-3 focus-visible:outline-2 focus-visible:outline-amber-300"
               >
                 <div>
                   <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${st.badgeBg}`}>
@@ -123,7 +209,7 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                   <p className="text-xs text-slate-400 mt-1 line-clamp-2">{c.tagline}</p>
                 </div>
                 <div className="text-xs font-bold text-amber-300 flex items-center gap-1">
-                  Begin Exploration <ArrowRight className="w-3.5 h-3.5" />
+                  Begin Exploration <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </div>
               </button>
             );
@@ -133,17 +219,19 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
 
       {/* 4 Cognitive Development Stages + 6 Mathematical Domains Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Piaget / Bruner Cognitive Stages */}
         <div className="glass-panel rounded-3xl p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-emerald-300">
-            <Layers className="w-4 h-4" />
+            <Layers className="w-4 h-4" aria-hidden="true" />
             Cognitive Development Stages (Grades K–12)
           </div>
           <div className="space-y-3">
             {STAGE_ORDER.map((sId) => {
               const meta = COGNITIVE_STAGES[sId];
               const stageNodes = ALL_CONCEPTS.filter((c) => c.stage === sId);
-              const earned = stageNodes.reduce((a, c) => a + (progress.concepts[c.id]?.stars ?? 0), 0);
+              const earned = stageNodes.reduce(
+                (a, c) => a + getConceptAssessedStars(progress, c.id),
+                0
+              );
               const total = stageNodes.length * 3;
               const pct = Math.round((earned / total) * 100);
               return (
@@ -165,7 +253,7 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                   <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all"
-                      style={{ width: `${Math.max(4, pct)}%`, backgroundColor: meta.accentHex }}
+                      style={{ width: `${pct}%`, backgroundColor: meta.accentHex }}
                     />
                   </div>
                 </div>
@@ -174,17 +262,19 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
           </div>
         </div>
 
-        {/* 6 Mathematical Strands */}
         <div className="glass-panel rounded-3xl p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-sky-300">
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4" aria-hidden="true" />
             Domain Mastery Across K–12 Strands
           </div>
           <div className="space-y-3">
             {DOMAIN_ORDER.map((dId) => {
               const meta = MATH_DOMAINS[dId];
               const domNodes = ALL_CONCEPTS.filter((c) => c.domain === dId);
-              const earned = domNodes.reduce((a, c) => a + (progress.concepts[c.id]?.stars ?? 0), 0);
+              const earned = domNodes.reduce(
+                (a, c) => a + getConceptAssessedStars(progress, c.id),
+                0
+              );
               const total = domNodes.length * 3;
               const pct = Math.round((earned / total) * 100);
               return (
@@ -201,7 +291,7 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                   <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all"
-                      style={{ width: `${Math.max(4, pct)}%`, backgroundColor: meta.colorHex }}
+                      style={{ width: `${pct}%`, backgroundColor: meta.colorHex }}
                     />
                   </div>
                 </div>
@@ -227,7 +317,7 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2 font-bold text-sm text-white">
-                  <Award className={`w-4 h-4 ${unlocked ? 'text-amber-300' : 'text-slate-600'}`} />
+                  <Award className={`w-4 h-4 ${unlocked ? 'text-amber-300' : 'text-slate-600'}`} aria-hidden="true" />
                   {b.title}
                 </div>
                 <p className="text-xs text-slate-300 mt-1">{b.desc}</p>

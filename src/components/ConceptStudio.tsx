@@ -15,7 +15,13 @@ import {
   Sigma,
   Hand,
 } from 'lucide-react';
-import type { ConceptNode, ExplanationLens, GameProgressState } from '../types/curriculum';
+import type {
+  ChallengeEvidenceInput,
+  ChallengeEvidenceRecord,
+  ConceptNode,
+  ExplanationLens,
+  GameProgressState,
+} from '../types/curriculum';
 import { COGNITIVE_STAGES, MATH_DOMAINS } from '../data/stagesAndDomains';
 import {
   CONCEPT_BY_ID,
@@ -23,6 +29,7 @@ import {
   getDirectUnlocks,
   isConceptUnlocked,
 } from '../data/curriculumIndex';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 import { StageCompanion } from './StageCompanion';
@@ -37,7 +44,10 @@ interface ConceptStudioProps {
   onJumpConcept: (concept: ConceptNode) => void;
   onMarkLens: (conceptId: string, lens: ExplanationLens) => void;
   onMarkLab: (conceptId: string, kind: '3d' | '2d') => void;
-  onCompleteChallenge: (conceptId: string, stars: number, score: number) => void;
+  onSubmitChallengeEvidence: (
+    conceptId: string,
+    input: ChallengeEvidenceInput
+  ) => ChallengeEvidenceRecord;
 }
 
 type StudioTab = 'lenses' | 'motion2d' | 'lab3d' | 'challenge';
@@ -50,21 +60,21 @@ const LENS_META: Record<
     label: 'Concrete & Real-Life',
     badge: 'Hands-On Story',
     desc: 'Everyday scenarios, tangible metaphors & practical examples',
-    icon: <Hand className="w-4 h-4" />,
+    icon: <Hand className="w-4 h-4" aria-hidden="true" />,
     activeStyle: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
   },
   visual: {
     label: 'Visual & Spatial',
     badge: 'Mental Model',
     desc: 'Pictures, diagrams, geometric intuition & visual patterns',
-    icon: <Eye className="w-4 h-4" />,
+    icon: <Eye className="w-4 h-4" aria-hidden="true" />,
     activeStyle: 'bg-sky-500/20 border-sky-400 text-sky-200',
   },
   formal: {
     label: 'Pattern & Symbolic',
     badge: 'Deep Structure',
     desc: 'Why it always works — formulas, rules & bridges to higher math',
-    icon: <Sigma className="w-4 h-4" />,
+    icon: <Sigma className="w-4 h-4" aria-hidden="true" />,
     activeStyle: 'bg-amber-500/20 border-amber-400 text-amber-200',
   },
 };
@@ -76,23 +86,20 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   onJumpConcept,
   onMarkLens,
   onMarkLab,
-  onCompleteChallenge,
+  onSubmitChallengeEvidence,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('lenses');
   const [activeLens, setActiveLens] = useState<ExplanationLens>('concrete');
 
-  // Default to developmentally ideal entry lens whenever concept changes
+  // Reset active lens cleanly on concept switch WITHOUT passively awarding XP on mount!
   useEffect(() => {
-    const defaultLens: ExplanationLens =
-      concept.stage === 'sprout' ? 'concrete' : concept.stage === 'observatory' ? 'concrete' : 'concrete';
-    setActiveLens(defaultLens);
-    onMarkLens(concept.id, defaultLens);
+    setActiveLens('concrete');
   }, [concept.id]);
 
   const stageMeta = COGNITIVE_STAGES[concept.stage];
   const domainMeta = MATH_DOMAINS[concept.domain];
   const conceptProg = progress.concepts[concept.id];
-  const stars = conceptProg?.stars ?? 0;
+  const stars = getConceptAssessedStars(progress, concept.id);
   const completedLenses = conceptProg?.completedLenses ?? [];
   const directUnlocks = getDirectUnlocks(concept.id);
   const crossLinks = getAllCrossLinks(concept.id);
@@ -108,8 +115,6 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   const switchTab = (tab: StudioTab) => {
     soundEngine.playTick();
     setActiveTab(tab);
-    if (tab === 'lab3d') onMarkLab(concept.id, '3d');
-    if (tab === 'motion2d') onMarkLab(concept.id, '2d');
   };
 
   return (
@@ -119,14 +124,15 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-4">
             <button
+              type="button"
+              aria-label="Back to K–12 Universe"
               onClick={() => {
                 soundEngine.playTick();
                 onBack();
               }}
-              className="mt-1 p-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/12 text-slate-200 cursor-pointer transition shrink-0"
-              title="Back to K-12 Universe"
+              className="mt-1 p-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/12 text-slate-200 cursor-pointer transition shrink-0 focus-visible:outline-2 focus-visible:outline-amber-300"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ArrowLeft className="w-5 h-5" aria-hidden="true" />
             </button>
 
             <StageCompanion stage={concept.stage} size="md" className="hidden sm:flex" />
@@ -155,18 +161,22 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
             </div>
           </div>
 
-          {/* Right: Formula Spotlight & Star Progress */}
+          {/* Right: Formula Spotlight & Assessed Star Progress */}
           <div className="flex flex-col items-end gap-2">
-            <div className="flex items-center gap-1.5 bg-slate-950/70 px-3 py-1.5 rounded-xl border border-white/10">
+            <div
+              data-testid="studio-assessed-stars"
+              className="flex items-center gap-1.5 bg-slate-950/70 px-3 py-1.5 rounded-xl border border-white/10"
+            >
               {[1, 2, 3].map((s) => (
                 <Star
                   key={s}
+                  aria-hidden="true"
                   className={`w-4 h-4 ${
                     s <= stars ? 'text-amber-400 fill-amber-400' : 'text-slate-600'
                   }`}
                 />
               ))}
-              <span className="text-xs font-bold text-slate-200 ml-1">{stars}/3 Stars</span>
+              <span className="text-xs font-bold text-slate-200 ml-1">{stars}/3 Assessed Stars</span>
             </div>
             <div className="px-4 py-1.5 rounded-xl bg-slate-950/80 border border-amber-400/20 text-amber-200 text-sm">
               <MathFormula math={concept.formulaSpotlight} />
@@ -175,34 +185,34 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
         </div>
 
         {/* 4 Multi-Dimensional Learning Mode Tabs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mt-5">
+        <div role="tablist" aria-label="Concept learning modes" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mt-5">
           {[
             {
               id: 'lenses' as const,
               label: '3 Cognitive Lenses',
-              sub: `${completedLenses.length}/3 perspectives`,
-              icon: <BookOpen className="w-4 h-4" />,
+              sub: `${completedLenses.length}/3 reviewed`,
+              icon: <BookOpen className="w-4 h-4" aria-hidden="true" />,
               done: completedLenses.length === 3,
             },
             {
               id: 'motion2d' as const,
               label: '2D Motion Studio',
               sub: 'Interactive animation',
-              icon: <PlayCircle className="w-4 h-4" />,
+              icon: <PlayCircle className="w-4 h-4" aria-hidden="true" />,
               done: Boolean(conceptProg?.explored2D),
             },
             {
               id: 'lab3d' as const,
               label: '3D Spatial Lab',
               sub: 'Live Three.js model',
-              icon: <Box className="w-4 h-4" />,
+              icon: <Box className="w-4 h-4" aria-hidden="true" />,
               done: Boolean(conceptProg?.explored3D),
             },
             {
               id: 'challenge' as const,
               label: 'Game Challenge',
-              sub: stars > 0 ? `${stars}★ earned` : 'Play & earn stars',
-              icon: <Gamepad2 className="w-4 h-4" />,
+              sub: stars > 0 ? `${stars}★ assessed` : 'Play & prove mastery',
+              icon: <Gamepad2 className="w-4 h-4" aria-hidden="true" />,
               done: stars >= 1,
             },
           ].map((tab) => {
@@ -210,8 +220,11 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
             return (
               <button
                 key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => switchTab(tab.id)}
-                className={`p-3 rounded-2xl border text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                className={`p-3 rounded-2xl border text-left transition cursor-pointer flex items-center justify-between gap-2 focus-visible:outline-2 focus-visible:outline-amber-300 ${
                   active
                     ? 'bg-gradient-to-br from-amber-400/20 via-sky-500/15 to-violet-500/15 border-amber-400/60 shadow-lg shadow-amber-500/10'
                     : 'bg-slate-900/65 hover:bg-slate-800/80 border-white/10'
@@ -232,7 +245,7 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                     <div className="text-[11px] text-slate-400">{tab.sub}</div>
                   </div>
                 </div>
-                {tab.done && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                {tab.done && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />}
               </button>
             );
           })}
@@ -242,14 +255,13 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
       {/* MAIN STUDIO WORKSPACE */}
       {activeTab === 'lenses' && (
         <div className="grid grid-cols-1 lg:grid-cols-[290px_1fr] gap-4">
-          {/* Left: Cognitive Approach Switcher ("Explain It Another Way") */}
           <div className="glass-panel rounded-3xl p-4 space-y-3 h-fit">
             <div className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5 px-1">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
               Explain It Another Way
             </div>
             <p className="text-[11px] text-slate-400 px-1 leading-relaxed">
-              Every child thinks differently! Switch between all 3 Bruner CPA cognitive lenses to grasp this idea from multiple angles:
+              Every child thinks differently! Select any of the 3 Bruner CPA cognitive lenses to inspect this topic from another perspective:
             </p>
             {(['concrete', 'visual', 'formal'] as ExplanationLens[]).map((lens) => {
               const meta = LENS_META[lens];
@@ -258,8 +270,10 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               return (
                 <button
                   key={lens}
+                  type="button"
+                  aria-pressed={isAct}
                   onClick={() => switchLens(lens)}
-                  className={`w-full p-3.5 rounded-2xl border text-left transition cursor-pointer space-y-1 ${
+                  className={`w-full p-3.5 rounded-2xl border text-left transition cursor-pointer space-y-1 focus-visible:outline-2 focus-visible:outline-amber-300 ${
                     isAct
                       ? meta.activeStyle
                       : 'bg-slate-900/65 hover:bg-slate-800/80 border-white/10 text-slate-300'
@@ -270,31 +284,31 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                       {meta.icon}
                       {meta.label}
                     </span>
-                    {visited && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
+                    {visited && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />}
                   </div>
                   <div className="text-[11px] opacity-80">{meta.desc}</div>
                 </button>
               );
             })}
 
-            {/* Quick jump buttons to Labs & Game */}
             <div className="pt-2 border-t border-white/10 space-y-2">
               <button
+                type="button"
                 onClick={() => switchTab('lab3d')}
-                className="w-full py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-200 flex items-center justify-center gap-2 cursor-pointer transition"
+                className="w-full py-2.5 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-bold text-sky-200 flex items-center justify-center gap-2 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
               >
-                <Box className="w-4 h-4" /> Launch 3D Interactive Lab
+                <Box className="w-4 h-4" aria-hidden="true" /> Launch 3D Interactive Lab
               </button>
               <button
+                type="button"
                 onClick={() => switchTab('challenge')}
-                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition hover:brightness-110"
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-amber-300"
               >
-                <Gamepad2 className="w-4 h-4" /> Play Challenge Arena
+                <Gamepad2 className="w-4 h-4" aria-hidden="true" /> Play Challenge Arena
               </button>
             </div>
           </div>
 
-          {/* Right: Active Multi-Lens Explanation Card */}
           <div className="glass-panel rounded-3xl p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
               <div>
@@ -304,9 +318,20 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                 <h2 className="text-2xl font-bold text-white mt-0.5">{currentExplanation.title}</h2>
                 <p className="text-sm text-slate-300 mt-0.5">{currentExplanation.tagline}</p>
               </div>
+              {!completedLenses.includes(activeLens) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playSuccess(1);
+                    onMarkLens(concept.id, activeLens);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-xs font-bold cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+                >
+                  Mark Lens Reviewed (+10 Practice XP)
+                </button>
+              )}
             </div>
 
-            {/* Mentor Speech Bubble */}
             <div className="rounded-2xl bg-gradient-to-r from-slate-900/90 to-slate-800/60 border border-white/12 p-4 flex items-start gap-3.5">
               <StageCompanion stage={concept.stage} size="sm" />
               <div>
@@ -319,17 +344,15 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               </div>
             </div>
 
-            {/* Real-World Scenario */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                <Compass className="w-4 h-4" /> Real-Life Scenario
+                <Compass className="w-4 h-4" aria-hidden="true" /> Real-Life Scenario
               </h3>
               <p className="text-sm text-slate-200 leading-relaxed bg-slate-950/60 border border-white/8 rounded-2xl p-4">
                 {currentExplanation.storyScenario}
               </p>
             </div>
 
-            {/* Interactive Key Steps */}
             <div className="space-y-2.5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
                 Step-by-Step Discovery
@@ -359,7 +382,6 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               </div>
             </div>
 
-            {/* Practical Real-World Examples */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
                 Where You’ll See This in Real Life
@@ -377,9 +399,8 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               </div>
             </div>
 
-            {/* Aha! Conceptual Insight Banner */}
             <div className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-rose-500/15 border border-amber-400/35 p-4 flex items-start gap-3">
-              <Lightbulb className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <Lightbulb className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
                   Eureka Insight
@@ -404,18 +425,17 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
       {activeTab === 'challenge' && (
         <GameChallengeArena
           concept={concept}
-          onComplete={(earnedStars, finalScore) => onCompleteChallenge(concept.id, earnedStars, finalScore)}
+          onSubmitEvidence={(input) => onSubmitChallengeEvidence(concept.id, input)}
         />
       )}
 
       {/* BOTTOM LOGICAL DEPENDENCY & INTERCONNECTION NAVIGATOR */}
       <div className="glass-panel rounded-3xl p-5 border border-white/10">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-300 mb-3">
-          <GitBranch className="w-4 h-4" />
+          <GitBranch className="w-4 h-4" aria-hidden="true" />
           Connected Topics in the K–12 Knowledge Web
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          {/* Prerequisites */}
           <div className="rounded-2xl bg-slate-950/60 border border-sky-400/20 p-3.5 space-y-2">
             <div className="font-bold text-sky-300">← Built Upon (Prerequisites)</div>
             {concept.prerequisites.length === 0 ? (
@@ -425,16 +445,22 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                 {concept.prerequisites.map((pid) => {
                   const p = CONCEPT_BY_ID[pid];
                   if (!p) return null;
+                  const met = getConceptAssessedStars(progress, pid) >= 1;
                   return (
                     <button
                       key={pid}
+                      type="button"
                       onClick={() => {
                         soundEngine.playPortalOpen();
                         onJumpConcept(p);
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-100 font-semibold cursor-pointer transition"
+                      className={`px-2.5 py-1.5 rounded-lg border font-semibold cursor-pointer transition ${
+                        met
+                          ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-100'
+                          : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/30 text-sky-100'
+                      }`}
                     >
-                      G{p.grade}: {p.shortTitle}
+                      G{p.grade}: {p.shortTitle} {met ? '✓' : ''}
                     </button>
                   );
                 })}
@@ -442,7 +468,6 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
             )}
           </div>
 
-          {/* Direct Unlocks */}
           <div className="rounded-2xl bg-slate-950/60 border border-amber-400/20 p-3.5 space-y-2">
             <div className="font-bold text-amber-300">→ Powers Next (Unlocks)</div>
             {directUnlocks.length === 0 ? (
@@ -454,6 +479,7 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                   return (
                     <button
                       key={u.id}
+                      type="button"
                       onClick={() => {
                         if (ok) {
                           soundEngine.playPortalOpen();
@@ -476,7 +502,6 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
             )}
           </div>
 
-          {/* Cross-Domain Resonance */}
           <div className="rounded-2xl bg-slate-950/60 border border-rose-400/20 p-3.5 space-y-2">
             <div className="font-bold text-rose-300">✦ Surprising Cross-Grade Bridges</div>
             {crossLinks.length === 0 ? (
@@ -486,6 +511,7 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
                 {crossLinks.slice(0, 2).map((cl, idx) => (
                   <button
                     key={idx}
+                    type="button"
                     onClick={() => {
                       soundEngine.playPortalOpen();
                       onJumpConcept(cl.node);

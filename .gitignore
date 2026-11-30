@@ -13,3 +13,6 @@ dist-ssr/
 .env.*
 !.env.example
 *.log
+test-results/
+playwright-report/
+blob-report/

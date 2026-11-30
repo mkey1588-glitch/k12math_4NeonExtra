@@ -1,8 +1,9 @@
 import React from 'react';
 import { Star, Lock, Box, BookOpen, PlayCircle, ArrowRight } from 'lucide-react';
 import type { CognitiveStageId, ConceptNode, GameProgressState, MathDomainId } from '../types/curriculum';
-import { ALL_CONCEPTS, isConceptUnlocked } from '../data/curriculumIndex';
+import { ALL_CONCEPTS, arePrerequisitesMet, isConceptUnlocked } from '../data/curriculumIndex';
 import { COGNITIVE_STAGES, MATH_DOMAINS, STAGE_ORDER } from '../data/stagesAndDomains';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 import { StageCompanion } from './StageCompanion';
@@ -48,7 +49,6 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
 
         return (
           <section key={sId} className="space-y-4">
-            {/* Stage Developmental Header */}
             <div className="glass-panel rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4 border border-white/12">
               <div className="flex items-center gap-4">
                 <StageCompanion stage={sId} size="md" />
@@ -71,17 +71,21 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
               </div>
             </div>
 
-            {/* Concept Cards Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {items.map((concept) => {
                 const domain = MATH_DOMAINS[concept.domain];
-                const prog = progress.concepts[concept.id];
-                const stars = prog?.stars ?? 0;
+                const stars = getConceptAssessedStars(progress, concept.id);
                 const unlocked = isConceptUnlocked(concept.id, progress);
+                const prereqsMet = arePrerequisitesMet(concept.id, progress);
 
                 return (
-                  <div
+                  <button
                     key={concept.id}
+                    type="button"
+                    data-concept-id={concept.id}
+                    data-prereqs-met={String(prereqsMet)}
+                    data-unlocked={String(unlocked)}
+                    aria-disabled={!unlocked}
                     onClick={() => {
                       if (unlocked) {
                         soundEngine.playPortalOpen();
@@ -90,13 +94,13 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                         soundEngine.playGentleNudge();
                       }
                     }}
-                    className={`glass-card rounded-2xl p-5 flex flex-col justify-between gap-3.5 transition group ${
+                    className={`glass-card rounded-2xl p-5 flex flex-col justify-between gap-3.5 text-left transition group focus-visible:outline-2 focus-visible:outline-amber-300 ${
                       unlocked
                         ? 'hover:border-amber-400/45 hover:-translate-y-0.5 cursor-pointer'
                         : 'opacity-55 cursor-not-allowed'
                     }`}
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-2.5 w-full">
                       <div className="flex items-center justify-between gap-2">
                         <span className="px-2.5 py-0.5 rounded-lg bg-white/8 text-xs font-bold text-white">
                           {concept.grade === 'K' ? 'Kindergarten' : `Grade ${concept.grade}`}
@@ -123,24 +127,24 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-2.5 pt-2 border-t border-white/8">
-                      {/* Format badges */}
+                    <div className="space-y-2.5 pt-2 border-t border-white/8 w-full">
                       <div className="flex items-center justify-between text-[11px] text-slate-400">
                         <div className="flex items-center gap-2.5">
                           <span className="flex items-center gap-1 text-emerald-300/90">
-                            <BookOpen className="w-3 h-3" /> 3 Lenses
+                            <BookOpen className="w-3 h-3" aria-hidden="true" /> 3 Lenses
                           </span>
                           <span className="flex items-center gap-1 text-sky-300/90">
-                            <PlayCircle className="w-3 h-3" /> 2D Sim
+                            <PlayCircle className="w-3 h-3" aria-hidden="true" /> 2D Sim
                           </span>
                           <span className="flex items-center gap-1 text-amber-300/90">
-                            <Box className="w-3 h-3" /> 3D Lab
+                            <Box className="w-3 h-3" aria-hidden="true" /> 3D Lab
                           </span>
                         </div>
-                        <div className="flex items-center gap-0.5">
+                        <div className="flex items-center gap-0.5" aria-label={`${stars} of 3 assessed stars`}>
                           {[1, 2, 3].map((s) => (
                             <Star
                               key={s}
+                              aria-hidden="true"
                               className={`w-3.5 h-3.5 ${
                                 s <= stars ? 'text-amber-400 fill-amber-400' : 'text-slate-700'
                               }`}
@@ -153,22 +157,24 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                         <span className="text-slate-400">
                           {concept.prerequisites.length === 0
                             ? 'Entry Foundation'
-                            : `${concept.prerequisites.length} prerequisite${concept.prerequisites.length > 1 ? 's' : ''}`}
+                            : prereqsMet
+                              ? `Prerequisites met (${concept.prerequisites.length})`
+                              : `${concept.prerequisites.length} prerequisite${concept.prerequisites.length > 1 ? 's' : ''} closed`}
                         </span>
                         <span className="font-bold text-amber-300 flex items-center gap-1 group-hover:translate-x-0.5 transition">
                           {unlocked ? (
                             <>
-                              Launch <ArrowRight className="w-3.5 h-3.5" />
+                              Launch <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                             </>
                           ) : (
                             <>
-                              <Lock className="w-3.5 h-3.5 text-slate-500" /> Locked
+                              <Lock className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" /> Locked
                             </>
                           )}
                         </span>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

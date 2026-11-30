@@ -1,4 +1,5 @@
 import type { ConceptNode, GameProgressState } from '../types/curriculum';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { CURRICULUM_PART_1 } from './curriculumPart1';
 import { CURRICULUM_PART_2 } from './curriculumPart2';
 
@@ -45,7 +46,9 @@ export function getAllDescendants(conceptId: string): Set<string> {
 }
 
 /** Return bidirectional cross-domain conceptual links touching conceptId */
-export function getAllCrossLinks(conceptId: string): { node: ConceptNode; relation: string; direction: 'out' | 'in' }[] {
+export function getAllCrossLinks(
+  conceptId: string
+): { node: ConceptNode; relation: string; direction: 'out' | 'in' }[] {
   const results: { node: ConceptNode; relation: string; direction: 'out' | 'in' }[] = [];
   const current = CONCEPT_BY_ID[conceptId];
   if (current) {
@@ -67,21 +70,24 @@ export function getAllCrossLinks(conceptId: string): { node: ConceptNode; relati
   return results;
 }
 
-/** Check if a concept is unlocked under current progress (Explorer Mode unlocks all) */
-export function isConceptUnlocked(conceptId: string, progress: GameProgressState): boolean {
-  if (progress.explorerMode) return true;
+/** Strictly evaluates whether all prerequisite mastery gates are satisfied via verified assessed stars. */
+export function arePrerequisitesMet(conceptId: string, progress: GameProgressState): boolean {
   const node = CONCEPT_BY_ID[conceptId];
   if (!node) return false;
   if (node.prerequisites.length === 0) return true;
-  return node.prerequisites.every((pid) => (progress.concepts[pid]?.stars ?? 0) >= 1);
+  return node.prerequisites.every((pid) => getConceptAssessedStars(progress, pid) >= 1);
 }
 
-/** Recommend up to 3 optimal next concepts whose prerequisites are met */
+/** Check if a concept can be opened under current navigation mode (Explorer Mode unlocks browsing; Campaign enforces prerequisite gates). */
+export function isConceptUnlocked(conceptId: string, progress: GameProgressState): boolean {
+  if (progress.explorerMode) return true;
+  return arePrerequisitesMet(conceptId, progress);
+}
+
+/** Recommend up to 3 optimal next concepts whose assessed mastery prerequisites are met. */
 export function getRecommendedNextConcepts(progress: GameProgressState): ConceptNode[] {
-  const unmastered = ALL_CONCEPTS.filter((c) => (progress.concepts[c.id]?.stars ?? 0) < 3);
-  const ready = unmastered.filter((c) =>
-    c.prerequisites.every((pid) => (progress.concepts[pid]?.stars ?? 0) >= 1)
-  );
+  const unmastered = ALL_CONCEPTS.filter((c) => getConceptAssessedStars(progress, c.id) < 3);
+  const ready = unmastered.filter((c) => arePrerequisitesMet(c.id, progress));
   if (ready.length > 0) return ready.slice(0, 3);
   return unmastered.slice(0, 3);
 }

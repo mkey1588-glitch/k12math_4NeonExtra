@@ -1,166 +1,137 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import type {
+  ChallengeEvidenceInput,
+  ChallengeEvidenceRecord,
   CognitiveStageId,
   ExplanationLens,
   GameProgressState,
   MathDomainId,
+  ProfileMode,
 } from '../types/curriculum';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  ACTIVE_PROFILE_KEY,
+  DEMO_STORAGE_KEY_V2,
+  LEARNER_STORAGE_KEY_V2,
+  LEGACY_STORAGE_KEY_V1,
+  applyChallengeSubmission,
+  applyLabExplored,
+  applyLensExplored,
+  createDemoShowcaseProgress,
+  createEmptyLearnerProgress,
+  migrateProgressPayload,
+  summarizeProgress,
+} from '../domain/progressEngine';
 
-const STORAGE_KEY = 'lumina_k12_math_progress_v1';
-
-const DEFAULT_PROGRESS: GameProgressState = {
-  xp: 120,
-  streakDays: 1,
-  explorerMode: true, // Default ON so learners/educators can explore any K-12 star immediately or switch to Campaign Progression!
-  muted: false,
-  selectedStageFilter: 'all',
-  selectedDomainFilter: 'all',
-  concepts: {
-    'k-counting-subitizing': {
-      completedLenses: ['concrete'],
-      explored3D: false,
-      explored2D: false,
-      stars: 1,
-      bestScore: 100,
-      attempts: 1,
-    },
-  },
-  unlockedBadges: ['first-spark'],
-};
-
-function loadInitial(): GameProgressState {
+function readStoredProfileMode(): ProfileMode {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PROGRESS;
-    const parsed = JSON.parse(raw) as Partial<GameProgressState>;
-    return {
-      ...DEFAULT_PROGRESS,
-      ...parsed,
-      concepts: { ...DEFAULT_PROGRESS.concepts, ...(parsed.concepts ?? {}) },
-      unlockedBadges: parsed.unlockedBadges ?? DEFAULT_PROGRESS.unlockedBadges,
-    };
+    const saved = localStorage.getItem(ACTIVE_PROFILE_KEY);
+    return saved === 'demo' ? 'demo' : 'learner';
   } catch {
-    return DEFAULT_PROGRESS;
+    return 'learner';
+  }
+}
+
+export function loadProfileProgress(profileMode: ProfileMode): GameProgressState {
+  try {
+    if (profileMode === 'demo') {
+      const rawDemo = localStorage.getItem(DEMO_STORAGE_KEY_V2);
+      if (!rawDemo) return createDemoShowcaseProgress();
+      return migrateProgressPayload(JSON.parse(rawDemo), 'demo');
+    }
+
+    // Normal learner profile: check v2 first
+    const rawV2 = localStorage.getItem(LEARNER_STORAGE_KEY_V2);
+    if (rawV2) {
+      return migrateProgressPayload(JSON.parse(rawV2), 'learner');
+    }
+
+    // Schema-aware upgrade from legacy v1 storage if present
+    const rawV1 = localStorage.getItem(LEGACY_STORAGE_KEY_V1);
+    if (rawV1) {
+      const upgraded = migrateProgressPayload(JSON.parse(rawV1), 'learner');
+      localStorage.setItem(LEARNER_STORAGE_KEY_V2, JSON.stringify(upgraded));
+      return upgraded;
+    }
+
+    // Brand-new genuine learner starts with an empty zeroed record
+    return createEmptyLearnerProgress();
+  } catch {
+    return profileMode === 'demo' ? createDemoShowcaseProgress() : createEmptyLearnerProgress();
+  }
+}
+
+function persistProfileProgress(state: GameProgressState) {
+  try {
+    const key = state.profileMode === 'demo' ? DEMO_STORAGE_KEY_V2 : LEARNER_STORAGE_KEY_V2;
+    localStorage.setItem(key, JSON.stringify(state));
+    localStorage.setItem(ACTIVE_PROFILE_KEY, state.profileMode);
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
 export function useGameProgress() {
-  const [progress, setProgress] = useState<GameProgressState>(loadInitial);
+  const [progress, setProgress] = useState<GameProgressState>(() => {
+    const mode = readStoredProfileMode();
+    return loadProfileProgress(mode);
+  });
 
   useEffect(() => {
     soundEngine.setMuted(progress.muted);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
-    } catch {
-      // Ignore storage quota errors
-    }
+    persistProfileProgress(progress);
   }, [progress]);
 
   const markLensExplored = useCallback((conceptId: string, lens: ExplanationLens) => {
     setProgress((prev) => {
-      const existing = prev.concepts[conceptId] ?? {
-        completedLenses: [],
-        explored3D: false,
-        explored2D: false,
-        stars: 0,
-        bestScore: 0,
-        attempts: 0,
-      };
-      if (existing.completedLenses.includes(lens)) return prev;
-      const updatedLenses = [...existing.completedLenses, lens];
-      const badges = new Set(prev.unlockedBadges);
-      if (updatedLenses.length === 3) badges.add('multi-lens-thinker');
-      return {
-        ...prev,
-        xp: prev.xp + 20,
-        unlockedBadges: Array.from(badges),
-        concepts: {
-          ...prev.concepts,
-          [conceptId]: {
-            ...existing,
-            completedLenses: updatedLenses,
-            lastPlayedAt: Date.now(),
-          },
-        },
-      };
+      const next = applyLensExplored(prev, conceptId, lens);
+      if (next !== prev) persistProfileProgress(next);
+      return next;
     });
   }, []);
 
   const markLabExplored = useCallback((conceptId: string, kind: '3d' | '2d') => {
     setProgress((prev) => {
-      const existing = prev.concepts[conceptId] ?? {
-        completedLenses: [],
-        explored3D: false,
-        explored2D: false,
-        stars: 0,
-        bestScore: 0,
-        attempts: 0,
-      };
-      if (kind === '3d' && existing.explored3D) return prev;
-      if (kind === '2d' && existing.explored2D) return prev;
-      const badges = new Set(prev.unlockedBadges);
-      if (kind === '3d') badges.add('spatial-sculptor');
-      if (kind === '2d') badges.add('motion-watcher');
-      return {
-        ...prev,
-        xp: prev.xp + 25,
-        unlockedBadges: Array.from(badges),
-        concepts: {
-          ...prev.concepts,
-          [conceptId]: {
-            ...existing,
-            explored3D: kind === '3d' ? true : existing.explored3D,
-            explored2D: kind === '2d' ? true : existing.explored2D,
-            lastPlayedAt: Date.now(),
-          },
-        },
-      };
+      const next = applyLabExplored(prev, conceptId, kind);
+      if (next !== prev) persistProfileProgress(next);
+      return next;
     });
   }, []);
 
-  const recordChallengeResult = useCallback(
-    (conceptId: string, earnedStars: number, score: number) => {
+  const recordChallengeEvidence = useCallback(
+    (conceptId: string, input: ChallengeEvidenceInput): ChallengeEvidenceRecord => {
+      const preview = applyChallengeSubmission(progress, conceptId, input);
       setProgress((prev) => {
-        const existing = prev.concepts[conceptId] ?? {
-          completedLenses: [],
-          explored3D: false,
-          explored2D: false,
-          stars: 0,
-          bestScore: 0,
-          attempts: 0,
-        };
-        const newStars = Math.max(existing.stars, earnedStars);
-        const starDelta = Math.max(0, newStars - existing.stars);
-        const xpGain = 45 + starDelta * 40 + Math.round(score * 0.25);
-
-        const nextConcepts = {
-          ...prev.concepts,
-          [conceptId]: {
-            ...existing,
-            stars: newStars,
-            bestScore: Math.max(existing.bestScore, score),
-            attempts: existing.attempts + 1,
-            lastPlayedAt: Date.now(),
-          },
-        };
-
-        const badges = new Set(prev.unlockedBadges);
-        if (earnedStars === 3) badges.add('perfect-constellation');
-        const totalMastered = Object.values(nextConcepts).filter((c) => c.stars >= 1).length;
-        if (totalMastered >= 5) badges.add('k12-voyager');
-        if (totalMastered >= 12) badges.add('grand-architect');
-
-        return {
-          ...prev,
-          xp: prev.xp + xpGain,
-          unlockedBadges: Array.from(badges),
-          concepts: nextConcepts,
-        };
+        const res = applyChallengeSubmission(prev, conceptId, input);
+        persistProfileProgress(res.nextState);
+        return res.nextState;
       });
+      return preview.evidence;
     },
-    []
+    [progress]
   );
+
+  const switchProfileMode = useCallback((targetMode: ProfileMode) => {
+    soundEngine.playTick();
+    setProgress((prev) => {
+      if (prev.profileMode === targetMode) return prev;
+      persistProfileProgress(prev);
+      const loaded = loadProfileProgress(targetMode);
+      persistProfileProgress(loaded);
+      return loaded;
+    });
+  }, []);
+
+  const resetDemoProfile = useCallback(() => {
+    soundEngine.playTick();
+    const freshDemo = createDemoShowcaseProgress();
+    try {
+      localStorage.setItem(DEMO_STORAGE_KEY_V2, JSON.stringify(freshDemo));
+    } catch {
+      // Ignore
+    }
+    setProgress((prev) => (prev.profileMode === 'demo' ? freshDemo : prev));
+  }, []);
 
   const toggleExplorerMode = useCallback(() => {
     soundEngine.playTick();
@@ -185,16 +156,19 @@ export function useGameProgress() {
     setProgress((prev) => ({ ...prev, selectedDomainFilter: domain }));
   }, []);
 
-  const totalStars = Object.values(progress.concepts).reduce((acc, c) => acc + c.stars, 0);
-  const masteredCount = Object.values(progress.concepts).filter((c) => c.stars >= 1).length;
+  const summary = useMemo(() => summarizeProgress(progress), [progress]);
 
   return {
     progress,
-    totalStars,
-    masteredCount,
+    totalStars: summary.totalStars,
+    masteredCount: summary.masteredCount,
+    totalAttempts: summary.totalAttempts,
+    practiceOnlyCount: summary.practiceOnlyCount,
     markLensExplored,
     markLabExplored,
-    recordChallengeResult,
+    recordChallengeEvidence,
+    switchProfileMode,
+    resetDemoProfile,
     toggleExplorerMode,
     toggleMuted,
     setStageFilter,

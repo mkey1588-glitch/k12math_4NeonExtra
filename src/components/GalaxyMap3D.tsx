@@ -12,6 +12,7 @@ import {
   isConceptUnlocked,
 } from '../data/curriculumIndex';
 import { COGNITIVE_STAGES, MATH_DOMAINS, STAGE_ORDER } from '../data/stagesAndDomains';
+import { getConceptAssessedStars } from '../domain/progressEngine';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 
@@ -190,7 +191,7 @@ export const GalaxyMap3D: React.FC<GalaxyMap3DProps> = ({
       const domainColor = new THREE.Color(MATH_DOMAINS[concept.domain].colorHex);
       const stageColor = new THREE.Color(COGNITIVE_STAGES[concept.stage].accentHex);
       const unlocked = isConceptUnlocked(concept.id, progress);
-      const stars = progress.concepts[concept.id]?.stars ?? 0;
+      const stars = getConceptAssessedStars(progress, concept.id);
 
       // Floating crystal island core
       const geo =
@@ -420,7 +421,7 @@ export const GalaxyMap3D: React.FC<GalaxyMap3DProps> = ({
 
   const focusedStage = COGNITIVE_STAGES[focusedConcept.stage];
   const focusedDomain = MATH_DOMAINS[focusedConcept.domain];
-  const focusedStars = progress.concepts[focusedConcept.id]?.stars ?? 0;
+  const focusedStars = getConceptAssessedStars(progress, focusedConcept.id);
   const focusedUnlocked = isConceptUnlocked(focusedConcept.id, progress);
   const focusedAncestors = getAllAncestors(focusedConcept.id);
   const focusedDescendants = getAllDescendants(focusedConcept.id);

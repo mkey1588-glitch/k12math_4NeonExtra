@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RotateCcw, Box, Sparkles } from 'lucide-react';
@@ -582,22 +582,28 @@ interface SliderControlProps {
   onChange: (val: number) => void;
 }
 
-const SliderControl: React.FC<SliderControlProps> = ({ label, value, min, max, step, onChange }) => (
-  <div className="space-y-1.5">
-    <div className="flex items-center justify-between text-xs">
-      <span className="text-slate-300 font-medium">{label}</span>
-      <span className="font-mono-math text-amber-300 font-bold">
-        {Number.isInteger(step) ? value : value.toFixed(2)}
-      </span>
+const SliderControl: React.FC<SliderControlProps> = ({ label, value, min, max, step, onChange }) => {
+  const id = useId();
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-xs">
+        <label htmlFor={id} className="text-slate-300 font-medium">
+          {label}
+        </label>
+        <span className="font-mono-math text-amber-300 font-bold">
+          {Number.isInteger(step) ? value : value.toFixed(2)}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        className="lumina-slider w-full focus-visible:outline-2 focus-visible:outline-amber-300"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+      />
     </div>
-    <input
-      type="range"
-      className="lumina-slider w-full"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(parseFloat(e.target.value))}
-    />
-  </div>
-);
+  );
+};

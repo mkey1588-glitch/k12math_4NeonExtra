@@ -1655,6 +1655,8 @@ export const CURRICULUM_PART_1: ConceptNode[] = [
         storyContext: 'Find how many 1/6 slices equal 2/3.',
         targets: { num: 4, den: 6 },
         initial: { num: 1, den: 6 },
+        requestedUnit: 'sixths',
+        sourceFraction: { num: 2, den: 3 },
         hint: 'Double both top and bottom of 2/3 → ?/6!',
         successNote: 'Masterful equivalence! 2/3 = 4/6!',
       },
