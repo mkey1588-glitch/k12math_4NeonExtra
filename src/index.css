@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@layer base {
+  :root {
+    --font-display: 'Fraunces', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #070b16;
+    color: #f1f5f9;
+    overflow-x: hidden;
+    scroll-padding-top: 96px;
+  }
+
+  html {
+    scroll-padding-top: 96px;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-math {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Celestial glass surfaces */
+.glass-panel {
+  background: linear-gradient(150deg, rgba(16, 24, 46, 0.84), rgba(10, 15, 31, 0.92));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 20px 50px -12px rgba(2, 6, 23, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.glass-card {
+  background: linear-gradient(160deg, rgba(22, 33, 62, 0.72), rgba(12, 19, 38, 0.85));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: 0 10px 30px -10px rgba(2, 6, 23, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Ambient starfield backdrop */
+.cosmic-bg {
+  background:
+    radial-gradient(ellipse 80% 50% at 15% 10%, rgba(56, 189, 248, 0.13), transparent 55%),
+    radial-gradient(ellipse 65% 55% at 88% 15%, rgba(251, 191, 36, 0.1), transparent 52%),
+    radial-gradient(ellipse 70% 60% at 50% 95%, rgba(168, 85, 247, 0.12), transparent 58%),
+    linear-gradient(180deg, #060a14 0%, #0b1124 52%, #070b16 100%);
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.4);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* Range sliders styled like tactile brass/crystal observatory controls */
+input[type="range"].lumina-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.22);
+  outline: none;
+}
+
+input[type="range"].lumina-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #fde68a, #f59e0b);
+  border: 2px solid #fffbeb;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.65);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].lumina-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* Animations */
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes pulseGlow {
+  0%, 100% { opacity: 0.7; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes shimmerSlide {
+  0% { background-position: -200% center; }
+  100% { background-position: 200% center; }
+}
+
+.animate-float-slow {
+  animation: floatSlow 4.2s ease-in-out infinite;
+}
+
+.animate-pulse-glow {
+  animation: pulseGlow 3s ease-in-out infinite;
+}
+
+.katex {
+  font-size: 1.06em;
+}
