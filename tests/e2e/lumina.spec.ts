@@ -117,21 +117,22 @@ test.describe('LUMINA K-12 Maintenance Regressions (P0 + P1 + AC1–AC5)', () =>
     await expect(page.getByTestId('result-mastery-xp')).toHaveText('+0 XP');
     await expect(page.getByTestId('hud-xp')).toContainText('115 XP');
 
-    // 3. Upgrade to documented maximum: independently solve builder (count = 8) + all 3 missions -> Score 675, 3/3 stars, total 300 XP (+185 delta)
-    await page.getByRole('button', { name: /Replay Standard Challenge/i }).click();
+    // 3. Upgrade to documented maximum via Fresh Alternative Challenge (27 + 3 fresh missions) -> Score 675, 3/3 stars, total 300 XP (+185 delta)
+    await page.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
     await page.getByRole('button', { name: 'Add 5', exact: true }).click();
     await page.getByRole('button', { name: 'Add 1', exact: true }).click();
     await page.getByRole('button', { name: 'Add 1', exact: true }).click();
-    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
-    await expect(page.getByTestId('count-builder-value')).toHaveText('8');
+    await expect(page.getByTestId('count-builder-value')).toHaveText('27');
     await page.getByRole('button', { name: 'Lock In & Check!' }).click();
     await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
 
-    await page.getByRole('button', { name: /25 meters/ }).click();
+    await page.getByRole('button', { name: /16 meters/ }).click();
     await page.getByRole('button', { name: 'Next Mission' }).click();
-    await page.getByRole('button', { name: /B\s*16|16$/ }).first().click();
+    await page.getByRole('button', { name: /B\s*9|9$/ }).first().click();
     await page.getByRole('button', { name: 'Next Mission' }).click();
-    await page.getByRole('button', { name: /f\(x\) itself!/ }).click();
+    await page.getByRole('button', { name: /C\s*16|16$/ }).first().click();
     await page.getByRole('button', { name: 'Claim Mastery Stars' }).click();
 
     await expect(page.getByTestId('result-builder-status')).toContainText('Solved Unaided');
@@ -691,6 +692,465 @@ test.describe('LUMINA K-12 Maintenance Regressions (P0 + P1 + AC1–AC5)', () =>
     await expect(page.locator('[data-concept-id="k-joining-separating"]')).toHaveAttribute(
       'data-unlocked',
       'false'
+    );
+
+    // Verify accurate legacy provenance labels in Mastery & Insights
+    await page.getByRole('button', { name: 'Mastery & Insights' }).click();
+    await expect(page.locator('[data-evidence-concept="g3-fractions-unit"]')).toContainText(
+      /Legacy v1 Save/i
+    );
+    await expect(page.locator('[data-evidence-concept="g12-integrals-ftc"]')).toContainText(
+      /Prior Practice Only/i
+    );
+  });
+
+  test('Pre-submission persistence (AC1 exact refresh repro): clicking Hint Crystal and refreshing before submit preserves assisted outcome (525 / 2★ / +180 Mastery / +15 Practice), then 27-unit alternative awards +120 once', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    // 1. Fresh Learner profile -> K-12 Curriculum -> Riemann Integrals -> Game Challenge -> Hint Crystal
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+
+    await page.getByRole('button', { name: 'Hint Crystal' }).click();
+    await expect(page.getByTestId('builder-hint-box')).toContainText('F(2) − F(0) = 2³ − 0³ = 8');
+
+    // 2. Refresh BEFORE checking or claiming anything! (Fails on baseline 5da080c)
+    await page.reload();
+    await expect(page.getByTestId('hud-xp')).toContainText('0 XP');
+    await expect(page.getByTestId('hud-stars')).toContainText('0/117');
+
+    // 3. Return to the same Standard Challenge -> persisted hint evidence is already active!
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await expect(page.getByTestId('studio-evidence-badge')).toContainText(
+      'Builder Hint Crystal used'
+    );
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder Hint Crystal used'
+    );
+    await expect(page.getByTestId('attempt-assistance-status')).toContainText('Hint Crystal used');
+
+    // 4. Enter 8 with Add 5 and three Add 1 actions, then answer 25 meters, 16, and f(x) itself!
+    await page.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await expect(page.getByTestId('count-builder-value')).toHaveText('8');
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+
+    await page.getByRole('button', { name: /25 meters/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /B\s*16|16$/ }).first().click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /f\(x\) itself!/ }).click();
+    await page.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    // Must match the uninterrupted hinted control exactly: 525, 2/3 stars, +180 Mastery XP, +15 Practice XP!
+    await expect(page.getByTestId('result-outcome-badge')).toContainText(
+      'Assisted Practice · Partial Mastery (2/3★)'
+    );
+    await expect(page.getByTestId('result-builder-status')).toContainText('Hint Crystal used');
+    await expect(page.getByTestId('result-score')).toHaveText('525');
+    await expect(page.getByTestId('result-score-breakdown')).toContainText('450 ind · 75 asst');
+    await expect(page.getByTestId('result-stars')).toHaveText('2 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+180 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+15 XP');
+    await expect(page.getByTestId('hud-xp')).toContainText('195 XP');
+
+    // 5. Complete the genuinely different 27-unit Fresh Alternative Challenge cleanly -> +120 Mastery XP once!
+    await page.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+    await expect(page.getByTestId('fresh-variant-banner')).toBeVisible();
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+
+    await page.getByRole('button', { name: /16 meters/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /B\s*9|9$/ }).first().click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /C\s*16|16$/ }).first().click();
+    await page.getByRole('button', { name: 'Claim Mastery Stars' }).click();
+
+    await expect(page.getByTestId('result-outcome-badge')).toContainText(
+      'Independent Full Mastery (3/3★)'
+    );
+    await expect(page.getByTestId('result-score')).toHaveText('675');
+    await expect(page.getByTestId('result-stars')).toHaveText('3 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+120 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+0 XP');
+    await expect(page.getByTestId('hud-xp')).toContainText('315 XP');
+  });
+
+  test('Pre-submission persistence via lesson navigation and second tab + overlapping result-claim protection & Demo isolation', async ({
+    page,
+    context,
+  }) => {
+    await page.goto('/');
+
+    // Part A: Open Hint Crystal on g12-integrals-ftc, navigate away to another lesson before submit, return, and verify assisted outcome
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await page.getByRole('button', { name: 'Hint Crystal' }).click();
+    await expect(page.getByTestId('builder-hint-box')).toBeVisible();
+
+    // Navigate away through lesson navigation WITHOUT submitting
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g4-equivalent-fractions"]').click();
+    await expect(page.locator('h1')).toContainText(/Equivalent Fractions/i);
+
+    // Return to g12-integrals-ftc -> hint persists across lesson navigation!
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder Hint Crystal used'
+    );
+
+    // Part B: Open a SECOND TAB before anything is claimed -> Tab 2 inherits the hint & receives assisted 525 / 2★ / +180 Mastery / +15 Practice!
+    const page2 = await context.newPage();
+    await page2.goto('/');
+    await page2.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page2.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page2.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page2.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder Hint Crystal used'
+    );
+
+    await page2.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page2.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page2.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page2.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page2.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page2.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await page2.getByRole('button', { name: /25 meters/ }).click();
+    await page2.getByRole('button', { name: 'Next Mission' }).click();
+    await page2.getByRole('button', { name: /B\s*16|16$/ }).first().click();
+    await page2.getByRole('button', { name: 'Next Mission' }).click();
+    await page2.getByRole('button', { name: /f\(x\) itself!/ }).click();
+    await page2.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    await expect(page2.getByTestId('result-score')).toHaveText('525');
+    await expect(page2.getByTestId('result-stars')).toHaveText('2 / 3');
+    await expect(page2.getByTestId('result-mastery-xp')).toHaveText('+180 XP');
+    await expect(page2.getByTestId('result-practice-xp')).toHaveText('+15 XP');
+    await expect(page2.getByTestId('hud-xp')).toContainText('195 XP');
+
+    // Part C: Overlapping result claims in TWO tabs on the 27-unit Fresh Alternative Challenge!
+    // Prepare BOTH Tab 1 and Tab 2 up to Mission 3 BEFORE either tab clicks Claim Mastery Stars
+    await page.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+    await page2.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+
+    for (const tab of [page, page2]) {
+      await tab.getByRole('button', { name: 'Add 10', exact: true }).click();
+      await tab.getByRole('button', { name: 'Add 10', exact: true }).click();
+      await tab.getByRole('button', { name: 'Add 5', exact: true }).click();
+      await tab.getByRole('button', { name: 'Add 1', exact: true }).click();
+      await tab.getByRole('button', { name: 'Add 1', exact: true }).click();
+      await tab.getByRole('button', { name: 'Lock In & Check!' }).click();
+      await tab.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+      await tab.getByRole('button', { name: /16 meters/ }).click();
+      await tab.getByRole('button', { name: 'Next Mission' }).click();
+      await tab.getByRole('button', { name: /B\s*9|9$/ }).first().click();
+      await tab.getByRole('button', { name: 'Next Mission' }).click();
+      await tab.getByRole('button', { name: /C\s*16|16$/ }).first().click();
+    }
+
+    // Tab 1 claims first -> earns exact +120 Mastery XP (total 315 XP)
+    await page.getByRole('button', { name: 'Claim Mastery Stars' }).click();
+    await expect(page.getByTestId('result-stars')).toHaveText('3 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+120 XP');
+    await expect(page.getByTestId('hud-xp')).toContainText('315 XP');
+
+    // Tab 2 claims immediately afterward -> ZERO duplicate reward (+0 Mastery XP, +0 Practice XP, HUD stays 315 XP!)
+    await page2.getByRole('button', { name: 'Claim Mastery Stars' }).click();
+    await expect(page2.getByTestId('result-stars')).toHaveText('3 / 3');
+    await expect(page2.getByTestId('result-mastery-xp')).toHaveText('+0 XP');
+    await expect(page2.getByTestId('result-practice-xp')).toHaveText('+0 XP');
+    await expect(page2.getByTestId('hud-xp')).toContainText('315 XP');
+
+    // Switching Tab 2 to Demo Profile never alters Tab 1's Learner Profile
+    await page2.getByRole('button', { name: 'Open Sample Demo Profile' }).click();
+    await expect(page2.getByTestId('hud-xp')).toContainText('360 XP');
+    await expect(page.getByTestId('hud-xp')).toContainText('315 XP');
+
+    await page2.close();
+  });
+
+  test('AC2: builder wrong check, mission hint refresh before finish, and used Fresh Alternative classified by its own history', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    // 1. Builder wrong check (5) on g12-integrals-ftc -> refresh BEFORE finishing -> return & solve cleanly
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+
+    await page.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await expect(page.getByTestId('builder-feedback')).toHaveAttribute(
+      'data-feedback-status',
+      'incorrect'
+    );
+
+    await page.reload();
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder corrected after 1 prior check (first try: 5)'
+    );
+
+    await page.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await page.getByRole('button', { name: /25 meters/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /B\s*16|16$/ }).first().click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /f\(x\) itself!/ }).click();
+    await page.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    await expect(page.getByTestId('result-score')).toHaveText('525');
+    await expect(page.getByTestId('result-stars')).toHaveText('2 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+180 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+15 XP');
+    await expect(page.getByTestId('result-assistance-tags')).toContainText(
+      'Builder corrected after 1 prior check (first try: 5)'
+    );
+
+    // 2. Used Fresh Alternative classified by its OWN history: open Hint Crystal on Fresh -> refresh -> return to Fresh
+    await page.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+    await page.getByRole('button', { name: 'Hint Crystal' }).click();
+    await expect(page.getByTestId('builder-hint-box')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g12-integrals-ftc"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await page.getByRole('button', { name: 'Try Fresh Alternative Challenge' }).click();
+    await expect(page.getByTestId('fresh-variant-assisted-banner')).toContainText(
+      'Builder Hint Crystal used'
+    );
+
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 10', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 5', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Add 1', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await page.getByRole('button', { name: /16 meters/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /B\s*9|9$/ }).first().click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /C\s*16|16$/ }).first().click();
+    await page.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    await expect(page.getByTestId('result-outcome-badge')).toContainText(
+      'Assisted Practice · Partial Mastery (2/3★)'
+    );
+    await expect(page.getByTestId('result-score')).toHaveText('525');
+    await expect(page.getByTestId('result-stars')).toHaveText('2 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+0 XP');
+
+    // 3. Mission hint on k-counting-subitizing -> refresh BEFORE answering -> return and finish cleanly
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="k-counting-subitizing"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await page.getByRole('button', { name: 'Ten-frame slot 8, empty' }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+
+    await page.getByRole('button', { name: 'Ask Mentor for a Hint' }).click();
+    await expect(page.getByTestId('mission-hint-box')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="k-counting-subitizing"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Mission hint recorded (1 item)'
+    );
+
+    await page.getByRole('button', { name: 'Ten-frame slot 8, empty' }).click();
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await expect(page.getByTestId('mission-assistance-status')).toContainText(
+      /Prior hint recorded on this mission/i
+    );
+
+    await page.getByRole('button', { name: /9 berries/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /Still 6 blocks/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /3 more/ }).click();
+    await page.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    await expect(page.getByTestId('result-score')).toHaveText('475');
+    await expect(page.getByTestId('result-stars')).toHaveText('2 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+175 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+15 XP');
+    await expect(page.getByTestId('result-assistance-tags')).toContainText(
+      'Mission hints used: 1/3'
+    );
+  });
+
+  test('AC2 & AC4 at 390x844: reading and keyboard focus keep a fresh item eligible for 675 / 3★ / +300 Mastery XP, while builder & mission pre-submission assistance persists across reload', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    // 1. Clean keyboard-only control with reading & keyboard focus movements -> full 675 / 3★ / +300 Mastery XP!
+    const curriculumBtn = page.getByRole('button', { name: 'K–12 Curriculum' });
+    await curriculumBtn.focus();
+    await page.keyboard.press('Enter');
+
+    const calcCard = page.locator('[data-concept-id="g12-integrals-ftc"]');
+    await calcCard.focus();
+    await page.keyboard.press('Enter');
+
+    // Read lenses / move focus without clicking Hint Crystal or submitting wrong checks
+    const visualLensBtn = page.getByRole('button', { name: /Visual & Spatial/i });
+    await visualLensBtn.focus();
+
+    const challengeTab = page.getByRole('tab', { name: /Game Challenge/i });
+    await challengeTab.focus();
+    await page.keyboard.press('Enter');
+
+    // Focusing Hint Crystal and Skip to Missions WITHOUT activating them must NOT mark assistance!
+    await page.getByRole('button', { name: 'Hint Crystal' }).focus();
+    await page.getByRole('button', { name: 'Skip to Missions' }).focus();
+    await expect(page.getByTestId('attempt-assistance-status')).toHaveCount(0);
+
+    // Complete 8 + 3 missions purely via keyboard
+    const add5 = page.getByRole('button', { name: 'Add 5', exact: true });
+    await add5.focus();
+    await page.keyboard.press('Enter');
+    const add1 = page.getByRole('button', { name: 'Add 1', exact: true });
+    await add1.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+
+    const lockIn = page.getByRole('button', { name: 'Lock In & Check!' });
+    await lockIn.focus();
+    await page.keyboard.press('Enter');
+
+    const cont = page.getByRole('button', { name: /Continue to Real-World Missions/i });
+    await cont.focus();
+    await page.keyboard.press('Enter');
+
+    for (const answerPattern of [/25 meters/, /B\s*16|16$/, /f\(x\) itself!/]) {
+      // Focusing Ask Mentor for a Hint without pressing Enter keeps the mission clean!
+      await page.getByRole('button', { name: 'Ask Mentor for a Hint' }).focus();
+      const opt = page.getByRole('button', { name: answerPattern }).first();
+      await opt.focus();
+      await page.keyboard.press('Enter');
+      const nextBtn = page.getByRole('button', {
+        name: /Next Mission|Claim Mastery Stars/i,
+      });
+      await nextBtn.focus();
+      await page.keyboard.press('Enter');
+    }
+
+    await expect(page.getByTestId('result-outcome-badge')).toContainText(
+      'Independent Full Mastery (3/3★)'
+    );
+    await expect(page.getByTestId('result-score')).toHaveText('675');
+    await expect(page.getByTestId('result-stars')).toHaveText('3 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+300 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+0 XP');
+
+    // 2. Mobile 390x844 builder wrong check + mission hint pre-submission persistence across reload on g4-equivalent-fractions
+    await curriculumBtn.focus();
+    await page.keyboard.press('Enter');
+    const fracCard = page.locator('[data-concept-id="g4-equivalent-fractions"]');
+    await fracCard.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+
+    // Submit wrong 1/6 via keyboard, then reload BEFORE finishing
+    const checkBtn = page.getByRole('button', { name: 'Lock In & Check!' });
+    await checkBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('builder-feedback')).toHaveAttribute(
+      'data-feedback-status',
+      'incorrect_value'
+    );
+
+    await page.reload();
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g4-equivalent-fractions"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder corrected after 1 prior check (first try: 1/6)'
+    );
+
+    // Adjust to 4/6 via keyboard -> open Mission 1 hint -> reload BEFORE answering Mission 1!
+    const numSlider = page.getByLabel(/Numerator/i);
+    await numSlider.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await page.getByRole('button', { name: 'Ask Mentor for a Hint' }).click();
+    await expect(page.getByTestId('mission-hint-box')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'K–12 Curriculum' }).click();
+    await page.locator('[data-concept-id="g4-equivalent-fractions"]').click();
+    await page.getByRole('tab', { name: /Game Challenge/i }).click();
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Builder corrected after 1 prior check (first try: 1/6)'
+    );
+    await expect(page.getByTestId('persisted-item-evidence-banner')).toContainText(
+      'Mission hint recorded (1 item)'
+    );
+
+    // Complete 4/6 + 3 missions without re-opening any hint -> BOTH builder correction AND mission hint appear in final result!
+    const numSlider2 = page.getByLabel(/Numerator/i);
+    await numSlider2.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.getByRole('button', { name: 'Lock In & Check!' }).click();
+    await page.getByRole('button', { name: /Continue to Real-World Missions/i }).click();
+    await expect(page.getByTestId('mission-assistance-status')).toContainText(
+      /Prior hint recorded on this mission/i
+    );
+    await page.getByRole('button', { name: /5\/8 is greater/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /55\/100/ }).click();
+    await page.getByRole('button', { name: 'Next Mission' }).click();
+    await page.getByRole('button', { name: /3\/4/ }).click();
+    await page.getByRole('button', { name: 'Review Challenge Results' }).click();
+
+    await expect(page.getByTestId('result-score')).toHaveText('400');
+    await expect(page.getByTestId('result-score-breakdown')).toContainText('275 ind · 125 asst');
+    await expect(page.getByTestId('result-stars')).toHaveText('1 / 3');
+    await expect(page.getByTestId('result-mastery-xp')).toHaveText('+115 XP');
+    await expect(page.getByTestId('result-practice-xp')).toHaveText('+15 XP');
+    await expect(page.getByTestId('result-assistance-tags')).toContainText(
+      'Builder corrected after 1 prior check (first try: 1/6)'
+    );
+    await expect(page.getByTestId('result-assistance-tags')).toContainText(
+      'Mission hints used: 1/3'
     );
   });
 });

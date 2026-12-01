@@ -16,11 +16,14 @@ import {
   Hand,
 } from 'lucide-react';
 import type {
+  BuilderSubmissionSnapshot,
   ChallengeEvidenceInput,
   ChallengeEvidenceRecord,
+  ChallengeVariantKind,
   ConceptNode,
   ExplanationLens,
   GameProgressState,
+  MissionSubmissionSnapshot,
 } from '../types/curriculum';
 import { COGNITIVE_STAGES, MATH_DOMAINS } from '../data/stagesAndDomains';
 import {
@@ -29,8 +32,13 @@ import {
   getDirectUnlocks,
   isConceptUnlocked,
 } from '../data/curriculumIndex';
-import { getConceptAssessedStars } from '../domain/progressEngine';
-import { getAssistanceTags, getOutcomeLabel } from '../domain/evidenceFormat';
+import { getConceptAssessedStars, summarizeVariantItemHistory } from '../domain/progressEngine';
+import {
+  getAssistanceTags,
+  getOutcomeLabel,
+  getProvenanceLabel,
+  getVariantHistoryTags,
+} from '../domain/evidenceFormat';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 import { StageCompanion } from './StageCompanion';
@@ -45,6 +53,23 @@ interface ConceptStudioProps {
   onJumpConcept: (concept: ConceptNode) => void;
   onMarkLens: (conceptId: string, lens: ExplanationLens) => void;
   onMarkLab: (conceptId: string, kind: '3d' | '2d') => void;
+  onRecordBuilderHint: (conceptId: string, variantKind: ChallengeVariantKind) => void;
+  onRecordBuilderCheck: (
+    conceptId: string,
+    variantKind: ChallengeVariantKind,
+    snapshot: BuilderSubmissionSnapshot
+  ) => void;
+  onRecordMissionHint: (
+    conceptId: string,
+    variantKind: ChallengeVariantKind,
+    questionId: string
+  ) => void;
+  onRecordMissionSubmission: (
+    conceptId: string,
+    variantKind: ChallengeVariantKind,
+    questionId: string,
+    submission: MissionSubmissionSnapshot
+  ) => void;
   onSubmitChallengeEvidence: (
     conceptId: string,
     input: ChallengeEvidenceInput
@@ -87,6 +112,10 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   onJumpConcept,
   onMarkLens,
   onMarkLab,
+  onRecordBuilderHint,
+  onRecordBuilderCheck,
+  onRecordMissionHint,
+  onRecordMissionSubmission,
   onSubmitChallengeEvidence,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('lenses');
@@ -104,6 +133,10 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   const completedLenses = conceptProg?.completedLenses ?? [];
   const directUnlocks = getDirectUnlocks(concept.id);
   const crossLinks = getAllCrossLinks(concept.id);
+  const primaryHistory = summarizeVariantItemHistory(progress, concept.id, 'primary');
+  const freshHistory = summarizeVariantItemHistory(progress, concept.id, 'fresh');
+  const provenanceLabel = getProvenanceLabel(conceptProg?.provenance);
+  const hasPreSubmissionAssistance = primaryHistory.hasAnyAssistance || freshHistory.hasAnyAssistance;
 
   const currentExplanation = concept.explanations[activeLens];
 
@@ -179,25 +212,40 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               ))}
               <span className="text-xs font-bold text-slate-200 ml-1">{stars}/3 Assessed Stars</span>
             </div>
-            {conceptProg?.lastEvidence && (
+            {(conceptProg?.lastEvidence || hasPreSubmissionAssistance || provenanceLabel) && (
               <div
                 data-testid="studio-evidence-badge"
                 className={`px-3 py-1 rounded-xl text-[11px] font-semibold border max-w-xs text-right ${
-                  conceptProg.hasIndependentFullMastery
+                  conceptProg?.hasIndependentFullMastery
                     ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200'
-                    : conceptProg.lastEvidence.wasAssisted
+                    : conceptProg?.lastEvidence?.wasAssisted || hasPreSubmissionAssistance
                       ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
                       : 'bg-slate-900/80 border-white/12 text-slate-300'
                 }`}
               >
-                {conceptProg.hasIndependentFullMastery
-                  ? 'Independent Full Mastery Verified'
-                  : conceptProg.lastEvidence.wasAssisted
-                    ? `Assisted: ${getAssistanceTags(conceptProg.lastEvidence, concept.challenge.builderTask.mode).join(' · ')}`
-                    : getOutcomeLabel(
-                        conceptProg.lastEvidence.outcome,
-                        conceptProg.lastEvidence.assessedStars
-                      )}
+                {conceptProg?.hasIndependentFullMastery
+                  ? provenanceLabel
+                    ? `Independent Mastery · ${provenanceLabel}`
+                    : 'Independent Full Mastery Verified'
+                  : conceptProg?.lastEvidence
+                    ? conceptProg.lastEvidence.wasAssisted
+                      ? `Assisted: ${getAssistanceTags(conceptProg.lastEvidence, concept.challenge.builderTask.mode).join(' · ')}`
+                      : getOutcomeLabel(
+                          conceptProg.lastEvidence.outcome,
+                          conceptProg.lastEvidence.assessedStars
+                        )
+                    : hasPreSubmissionAssistance
+                      ? `Recorded Item Evidence: ${[
+                          primaryHistory.hasAnyAssistance
+                            ? getVariantHistoryTags(primaryHistory, concept.challenge.builderTask.mode).join(' · ')
+                            : null,
+                          freshHistory.hasAnyAssistance
+                            ? `Fresh: ${getVariantHistoryTags(freshHistory, concept.challenge.builderTask.mode).join(' · ')}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' | ')}`
+                      : provenanceLabel}
               </div>
             )}
             <div className="px-4 py-1.5 rounded-xl bg-slate-950/80 border border-amber-400/20 text-amber-200 text-sm">
@@ -453,9 +501,21 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
       {activeTab === 'challenge' && (
         <GameChallengeArena
           concept={concept}
+          profileMode={progress.profileMode}
+          conceptProgress={conceptProg}
           lastEvidence={conceptProg?.lastEvidence}
           hasIndependentFullMastery={Boolean(conceptProg?.hasIndependentFullMastery)}
           primaryExposedWithHelp={Boolean(conceptProg?.primaryExposedWithHelp)}
+          onRecordBuilderHint={(variantKind) => onRecordBuilderHint(concept.id, variantKind)}
+          onRecordBuilderCheck={(variantKind, snapshot) =>
+            onRecordBuilderCheck(concept.id, variantKind, snapshot)
+          }
+          onRecordMissionHint={(variantKind, questionId) =>
+            onRecordMissionHint(concept.id, variantKind, questionId)
+          }
+          onRecordMissionSubmission={(variantKind, questionId, submission) =>
+            onRecordMissionSubmission(concept.id, variantKind, questionId, submission)
+          }
           onSubmitEvidence={(input) => onSubmitChallengeEvidence(concept.id, input)}
         />
       )}

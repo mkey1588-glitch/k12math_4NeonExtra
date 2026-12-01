@@ -21,8 +21,11 @@ import type {
   ChallengeEvidenceRecord,
   ChallengeVariantKind,
   ConceptNode,
+  ConceptProgress,
   InteractiveQuestion,
   MissionAttemptEvidence,
+  MissionSubmissionSnapshot,
+  ProfileMode,
 } from '../types/curriculum';
 import { COGNITIVE_STAGES } from '../data/stagesAndDomains';
 import { soundEngine } from '../audio/soundEngine';
@@ -33,19 +36,39 @@ import {
   getFractionUnitName,
   type FractionEvaluationStatus,
 } from '../domain/fractionBuilder';
-import { MASTERY_REWARDS, evaluateAssessedStars } from '../domain/progressEngine';
+import {
+  MASTERY_REWARDS,
+  evaluateAssessedStars,
+  getDurableBuilderEvidence,
+  getDurableMissionEvidence,
+  summarizeVariantItemHistory,
+} from '../domain/progressEngine';
 import { resolveChallengeSet } from '../domain/freshChallengeVariant';
 import {
   getAssistanceTags,
   getBuilderEvidenceLabel,
   getOutcomeLabel,
+  getVariantHistoryTags,
 } from '../domain/evidenceFormat';
 
 interface GameChallengeArenaProps {
   concept: ConceptNode;
+  profileMode: ProfileMode;
+  conceptProgress?: ConceptProgress;
   lastEvidence?: ChallengeEvidenceRecord;
   hasIndependentFullMastery?: boolean;
   primaryExposedWithHelp?: boolean;
+  onRecordBuilderHint: (variantKind: ChallengeVariantKind) => void;
+  onRecordBuilderCheck: (
+    variantKind: ChallengeVariantKind,
+    snapshot: BuilderSubmissionSnapshot
+  ) => void;
+  onRecordMissionHint: (variantKind: ChallengeVariantKind, questionId: string) => void;
+  onRecordMissionSubmission: (
+    variantKind: ChallengeVariantKind,
+    questionId: string,
+    submission: MissionSubmissionSnapshot
+  ) => void;
   onSubmitEvidence: (input: ChallengeEvidenceInput) => ChallengeEvidenceRecord;
 }
 
@@ -55,9 +78,15 @@ function makeAttemptId(conceptId: string): string {
 
 export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   concept,
+  profileMode,
+  conceptProgress,
   lastEvidence,
   hasIndependentFullMastery = false,
   primaryExposedWithHelp = false,
+  onRecordBuilderHint,
+  onRecordBuilderCheck,
+  onRecordMissionHint,
+  onRecordMissionSubmission,
   onSubmitEvidence,
 }) => {
   const [variantKind, setVariantKind] = useState<ChallengeVariantKind>('primary');
@@ -67,6 +96,23 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   );
   const { builderTask, questions, variantLabel } = challengeSet;
   const stageMeta = COGNITIVE_STAGES[concept.stage];
+
+  // Live view of durable per-item evidence for this profile, concept, and active challenge variant
+  const progressSlice = useMemo(
+    () => ({
+      profileMode,
+      concepts: conceptProgress ? { [concept.id]: conceptProgress } : {},
+    }),
+    [profileMode, concept.id, conceptProgress]
+  );
+  const durableBuilderItem = useMemo(
+    () => getDurableBuilderEvidence(progressSlice, concept.id, variantKind),
+    [progressSlice, concept.id, variantKind]
+  );
+  const activeVariantHistory = useMemo(
+    () => summarizeVariantItemHistory(progressSlice, concept.id, variantKind),
+    [progressSlice, concept.id, variantKind]
+  );
 
   const [attemptId, setAttemptId] = useState<string>(() => makeAttemptId(concept.id));
   const [phase, setPhase] = useState<'builder' | 'questions' | 'result'>('builder');
@@ -79,7 +125,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     useState<FractionEvaluationStatus | null>(null);
   const [showHint, setShowHint] = useState(false);
 
-  // Builder assistance & first-submission evidence
+  // Local attempt state (always merged with durable item evidence above!)
   const [builderHintUsed, setBuilderHintUsed] = useState(false);
   const [builderWrongSubmissions, setBuilderWrongSubmissions] = useState(0);
   const [builderFirstSubmission, setBuilderFirstSubmission] =
@@ -90,7 +136,11 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [answeredCorrect, setAnsweredCorrect] = useState<boolean | null>(null);
   const [currentMissionHintUsed, setCurrentMissionHintUsed] = useState(false);
+  const [lastMissionAssistedKind, setLastMissionAssistedKind] = useState<
+    'none' | 'hint' | 'previously_wrong'
+  >('none');
   const [missionHintsUsedCount, setMissionHintsUsedCount] = useState(0);
+  const [missionPreviouslyWrongCount, setMissionPreviouslyWrongCount] = useState(0);
   const [independentMissionCorrectCount, setIndependentMissionCorrectCount] = useState(0);
   const [missionEvidence, setMissionEvidence] = useState<MissionAttemptEvidence[]>([]);
 
@@ -125,7 +175,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     setSelectedOpt(null);
     setAnsweredCorrect(null);
     setCurrentMissionHintUsed(false);
+    setLastMissionAssistedKind('none');
     setMissionHintsUsedCount(0);
+    setMissionPreviouslyWrongCount(0);
     setIndependentMissionCorrectCount(0);
     setMissionEvidence([]);
     setScore(0);
@@ -138,33 +190,47 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
 
   useEffect(() => {
     resetArena(concept, 'primary');
-  }, [concept.id]);
+  }, [concept.id, profileMode]);
+
+  const effectiveBuilderHintUsed = builderHintUsed || Boolean(durableBuilderItem?.hintExposed);
+  const effectiveBuilderWrongSubmissions = Math.max(
+    builderWrongSubmissions,
+    durableBuilderItem?.wrongSubmissions ?? 0
+  );
+  const effectiveBuilderFirstSubmission =
+    durableBuilderItem?.firstBuilderSubmission ?? builderFirstSubmission;
 
   const builderSolved = builderStatus === 'correct';
-  const builderWasAssistedInAttempt = builderHintUsed || builderWrongSubmissions > 0;
+  const builderWasAssistedInAttempt =
+    effectiveBuilderHintUsed || effectiveBuilderWrongSubmissions > 0;
 
   const checkBuilder = () => {
     if (builderSolved) return;
     const mode = builderTask.mode;
     const t = builderTask.targets;
+    const now = Date.now();
 
-    const recordFirstBuilderSubmission = (
+    const recordBuilderSubmissionImmediate = (
       values: Record<string, number>,
       passed: boolean,
       feedbackStatus: string
     ) => {
-      if (builderFirstSubmission === null) {
-        setBuilderFirstSubmission({
-          values,
-          passed,
-          feedbackStatus,
-          hintExposedBeforeSubmission: builderHintUsed,
-        });
+      const snap: BuilderSubmissionSnapshot = {
+        values,
+        passed,
+        feedbackStatus,
+        hintExposedBeforeSubmission: effectiveBuilderHintUsed,
+        recordedAt: now,
+      };
+      if (builderFirstSubmission === null && !durableBuilderItem?.firstBuilderSubmission) {
+        setBuilderFirstSubmission(snap);
       }
+      // Persist immediately before any completion or reload!
+      onRecordBuilderCheck(variantKind, snap);
     };
 
     const awardBuilderPass = () => {
-      const assistedBuilder = builderHintUsed || builderWrongSubmissions > 0;
+      const assistedBuilder = effectiveBuilderHintUsed || effectiveBuilderWrongSubmissions > 0;
       soundEngine.playSuccess(assistedBuilder ? 1 : 2);
       setBuilderStatus('correct');
       if (assistedBuilder) {
@@ -190,14 +256,14 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         sourceFraction: builderTask.sourceFraction,
         successNote: builderTask.successNote,
       });
-      recordFirstBuilderSubmission({ num, den }, res.passed, res.status);
+      recordBuilderSubmissionImmediate({ num, den }, res.passed, res.status);
       setFractionFeedbackKind(res.status);
       setBuilderFeedback(res.message);
       if (res.passed) {
         awardBuilderPass();
       } else {
         soundEngine.playGentleNudge();
-        setBuilderWrongSubmissions((c) => c + 1);
+        setBuilderWrongSubmissions((c) => Math.max(c, durableBuilderItem?.wrongSubmissions ?? 0) + 1);
         setBuilderStatus('incorrect');
       }
       return;
@@ -237,14 +303,14 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
       pass = Math.abs(amp - t.amp) < 0.05 && Math.abs(freq - t.freq) < 0.05;
     }
 
-    recordFirstBuilderSubmission(snapshot, pass, pass ? 'correct' : 'incorrect');
+    recordBuilderSubmissionImmediate(snapshot, pass, pass ? 'correct' : 'incorrect');
 
     if (pass) {
       setBuilderFeedback(builderTask.successNote);
       awardBuilderPass();
     } else {
       soundEngine.playGentleNudge();
-      setBuilderWrongSubmissions((c) => c + 1);
+      setBuilderWrongSubmissions((c) => Math.max(c, durableBuilderItem?.wrongSubmissions ?? 0) + 1);
       setBuilderStatus('incorrect');
       setBuilderFeedback(
         'Not quite a match yet. Adjust the controls to meet the exact target or open the Hint Crystal.'
@@ -259,26 +325,47 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     setFractionFeedbackKind(null);
     setShowHint(false);
     setCurrentMissionHintUsed(false);
+    setLastMissionAssistedKind('none');
     setPhase('questions');
   };
 
   const handleSelectOption = (idx: number) => {
     if (selectedOpt !== null) return;
     const q = questions[qIndex];
+    const durableMission = getDurableMissionEvidence(progressSlice, concept.id, variantKind, q.id);
     setSelectedOpt(idx);
+
     const isRight = idx === q.correctIndex;
-    const hintUsed = currentMissionHintUsed;
-    const isIndependent = isRight && !hintUsed;
+    const hintUsed = currentMissionHintUsed || Boolean(durableMission?.hintExposed);
+    const previouslyWrong = Boolean(
+      isRight && durableMission?.firstMissionSubmission && !durableMission.firstMissionSubmission.correct
+    );
+    const isIndependent = isRight && !hintUsed && !previouslyWrong;
+
+    // Immediately persist mission first-submission evidence before completing the challenge!
+    onRecordMissionSubmission(variantKind, q.id, {
+      optionIndex: idx,
+      correct: isRight,
+      hintExposedBeforeSubmission: hintUsed,
+      recordedAt: Date.now(),
+    });
 
     setAnsweredCorrect(isRight);
+    setLastMissionAssistedKind(
+      hintUsed ? 'hint' : previouslyWrong ? 'previously_wrong' : 'none'
+    );
     if (hintUsed) {
       setMissionHintsUsedCount((c) => c + 1);
+    }
+    if (previouslyWrong) {
+      setMissionPreviouslyWrongCount((c) => c + 1);
     }
     setMissionEvidence((prev) => [
       ...prev,
       {
         questionId: q.id,
         hintUsed,
+        previouslyWrong,
         firstOptionIndex: idx,
         correct: isRight,
         independent: isIndependent,
@@ -296,7 +383,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
       setScore((s) => s + pts);
       soundEngine.playSuccess(nextStreak);
     } else if (isRight) {
-      // Hinted mission answer earns assisted practice score only and breaks independent streak
+      // Hinted or previously-wrong mission answer earns assisted practice score only and breaks independent streak
       setStreak(0);
       setMissionCorrectCount((c) => c + 1);
       setAssistedScore((s) => s + MASTERY_REWARDS.ASSISTED_MISSION_SCORE);
@@ -316,6 +403,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
       setAnsweredCorrect(null);
       setShowHint(false);
       setCurrentMissionHintUsed(false);
+      setLastMissionAssistedKind('none');
     } else {
       if (submittedAttemptRef.current !== attemptId) {
         submittedAttemptRef.current = attemptId;
@@ -324,9 +412,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           variantKind,
           variantLabel,
           builderStatus,
-          builderHintUsed,
-          builderWrongSubmissions,
-          builderFirstSubmission,
+          builderHintUsed: effectiveBuilderHintUsed,
+          builderWrongSubmissions: effectiveBuilderWrongSubmissions,
+          builderFirstSubmission: effectiveBuilderFirstSubmission,
           missionCorrectCount,
           missionTotalCount: questions.length,
           missionHintsUsedCount,
@@ -987,7 +1075,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-          {!isIndependentFull && !hasIndependentFullMastery && (
+          {!isIndependentFull && !hasIndependentFullMastery && variantKind !== 'fresh' && (
             <button
               type="button"
               onClick={() => {
@@ -1022,15 +1110,26 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   }
 
   const currentQ = questions[qIndex];
+  const durableCurrentMission = currentQ
+    ? getDurableMissionEvidence(progressSlice, concept.id, variantKind, currentQ.id)
+    : undefined;
+  const effectiveCurrentMissionHintUsed =
+    currentMissionHintUsed || Boolean(durableCurrentMission?.hintExposed);
+  const effectiveCurrentMissionPreviouslyWrong = Boolean(
+    durableCurrentMission?.firstMissionSubmission &&
+      !durableCurrentMission.firstMissionSubmission.correct
+  );
+
   const priorStandardItemAssisted =
     variantKind === 'primary' && primaryExposedWithHelp && !hasIndependentFullMastery;
   const projectedEval = evaluateAssessedStars({
     builderStatus,
-    builderHintUsed,
-    builderWrongSubmissions,
+    builderHintUsed: effectiveBuilderHintUsed,
+    builderWrongSubmissions: effectiveBuilderWrongSubmissions,
     missionCorrectCount,
     missionTotalCount: questions.length,
     missionHintsUsedCount,
+    missionPreviouslyWrongCount,
     independentMissionCorrectCount,
     score,
     priorStandardItemAssisted,
@@ -1039,6 +1138,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   const persistedTags = lastEvidence
     ? getAssistanceTags(lastEvidence, concept.challenge.builderTask.mode)
     : [];
+  const activeVariantTags = getVariantHistoryTags(activeVariantHistory, builderTask.mode);
 
   return (
     <div className="space-y-4">
@@ -1055,7 +1155,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                 data-testid="challenge-variant-badge"
                 className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                   variantKind === 'fresh'
-                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                    ? activeVariantHistory.hasAnyAssistance
+                      ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                      : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
                     : 'bg-white/8 border-white/15 text-slate-300'
                 }`}
               >
@@ -1078,6 +1180,57 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Persisted Pre-Submission Item Evidence Banner (Visible even BEFORE any challenge is submitted!) */}
+      {!lastEvidence && activeVariantHistory.hasAnyAssistance && (
+        <div
+          data-testid="persisted-item-evidence-banner"
+          className="rounded-2xl p-4 border bg-amber-500/10 border-amber-400/35 text-amber-100 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-white">
+                Recorded Item Evidence ({variantLabel}):
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-slate-950/75 border border-amber-400/30 font-bold text-amber-200">
+                Assisted History Active
+              </span>
+            </div>
+
+            {!hasIndependentFullMastery && variantKind !== 'fresh' && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playPortalOpen();
+                  resetArena(concept, 'fresh');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Try Fresh Alternative Challenge
+              </button>
+            )}
+          </div>
+
+          <div data-testid="persisted-item-evidence-flags" className="flex flex-wrap gap-1.5">
+            {activeVariantTags.map((tag) => (
+              <span
+                key={tag}
+                className="px-2 py-0.5 rounded-md bg-slate-950/70 border border-white/12 text-[11px] font-semibold"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+
+          <p className="text-slate-200 leading-relaxed">
+            Prior hints or incorrect checks on this item remain attached across refreshes, navigation, and additional tabs.
+            {variantKind === 'primary'
+              ? ' Switch to the Fresh Alternative Challenge for a clean item eligible for Independent Full Mastery (3/3★).'
+              : ' This alternative item is classified by its own recorded history as assisted practice.'}
+          </p>
+        </div>
+      )}
 
       {/* Persisted Assessment Evidence Banner (Survives navigation & page reload!) */}
       {lastEvidence && (
@@ -1155,17 +1308,28 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         </div>
       )}
 
-      {/* Active Fresh Challenge Notice */}
-      {variantKind === 'fresh' && (
-        <div
-          data-testid="fresh-variant-banner"
-          className="rounded-xl bg-emerald-500/12 border border-emerald-400/35 px-4 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2"
-        >
-          <span>
-            <strong className="text-emerald-300">Fresh Alternative Challenge active:</strong> Solve this new builder item on your first try and all 3 fresh missions without hints to qualify for Independent Full Mastery (3/3★).
-          </span>
-        </div>
-      )}
+      {/* Active Fresh Challenge Notice (Classified strictly by the fresh alternative's OWN durable history!) */}
+      {variantKind === 'fresh' &&
+        (activeVariantHistory.hasAnyAssistance ? (
+          <div
+            data-testid="fresh-variant-assisted-banner"
+            className="rounded-xl bg-amber-500/12 border border-amber-400/35 px-4 py-2.5 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>
+              <strong className="text-amber-300">Fresh Alternative Challenge (Assisted History):</strong>{' '}
+              This alternative has its own recorded assistance ({activeVariantTags.join(' · ')}) and is classified as assisted practice.
+            </span>
+          </div>
+        ) : (
+          <div
+            data-testid="fresh-variant-banner"
+            className="rounded-xl bg-emerald-500/12 border border-emerald-400/35 px-4 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>
+              <strong className="text-emerald-300">Fresh Alternative Challenge active:</strong> Solve this new builder item on your first try and all 3 fresh missions without hints to qualify for Independent Full Mastery (3/3★).
+            </span>
+          </div>
+        ))}
 
       {/* PHASE 1: TACTILE INTERACTIVE MANIPULATIVE CHALLENGE */}
       {phase === 'builder' && (
@@ -1182,9 +1346,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                 >
                   Assisted practice recorded (
                   {[
-                    builderHintUsed ? 'Hint Crystal used' : null,
-                    builderWrongSubmissions > 0
-                      ? `${builderWrongSubmissions} prior check${builderWrongSubmissions > 1 ? 's' : ''}`
+                    effectiveBuilderHintUsed ? 'Hint Crystal used' : null,
+                    effectiveBuilderWrongSubmissions > 0
+                      ? `${effectiveBuilderWrongSubmissions} prior check${effectiveBuilderWrongSubmissions > 1 ? 's' : ''}`
                       : null,
                   ]
                     .filter(Boolean)
@@ -1249,20 +1413,25 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playTick();
-                if (!showHint) {
-                  setBuilderHintUsed(true);
-                }
-                setShowHint((h) => !h);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
-            >
-              <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
-              {showHint ? 'Hide Hint Crystal' : 'Hint Crystal'}
-            </button>
+            {!builderSolved ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playTick();
+                  if (!showHint) {
+                    setBuilderHintUsed(true);
+                    onRecordBuilderHint(variantKind);
+                  }
+                  setShowHint((h) => !h);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+              >
+                <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
+                {showHint ? 'Hide Hint Crystal' : 'Hint Crystal'}
+              </button>
+            ) : (
+              <div />
+            )}
 
             {!builderSolved ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -1289,6 +1458,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                   setPhase('questions');
                   setShowHint(false);
                   setCurrentMissionHintUsed(false);
+                  setLastMissionAssistedKind('none');
                 }}
                 className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 font-bold text-sm flex items-center gap-2 cursor-pointer shadow-lg shadow-amber-500/25 hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
               >
@@ -1323,11 +1493,23 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
             </span>
             <span className="text-slate-400">
               Mission {qIndex + 1} of {questions.length}
-              {missionHintsUsedCount > 0 || currentMissionHintUsed
-                ? ` · Hints used: ${missionHintsUsedCount + (currentMissionHintUsed && selectedOpt === null ? 1 : 0)}`
+              {missionHintsUsedCount > 0 || (effectiveCurrentMissionHintUsed && selectedOpt === null)
+                ? ` · Hints used: ${missionHintsUsedCount + (effectiveCurrentMissionHintUsed && selectedOpt === null ? 1 : 0)}`
                 : ''}
             </span>
           </div>
+
+          {(effectiveCurrentMissionHintUsed || effectiveCurrentMissionPreviouslyWrong) &&
+            selectedOpt === null && (
+              <div
+                data-testid="mission-assistance-status"
+                className="rounded-xl bg-amber-500/10 border border-amber-400/30 px-3 py-2 text-[11px] font-semibold text-amber-200"
+              >
+                {effectiveCurrentMissionHintUsed
+                  ? 'Prior hint recorded on this mission item — this mission counts as assisted practice.'
+                  : 'Prior incorrect submission recorded on this mission item — answering now counts as assisted practice.'}
+              </div>
+            )}
 
           <div className="rounded-xl bg-sky-500/10 border border-sky-400/20 p-3.5 text-xs text-sky-100 leading-relaxed">
             <strong className="text-sky-300">Real-Life Mission: </strong>
@@ -1405,9 +1587,11 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-300" aria-hidden="true" />
                     <span>
-                      {currentMissionHintUsed
-                        ? `Correct with Mentor Hint (+${MASTERY_REWARDS.ASSISTED_MISSION_SCORE} Assisted Practice pts)`
-                        : 'Brilliant Independent Thinking!'}
+                      {lastMissionAssistedKind === 'hint'
+                        ? `Correct with Recorded Mentor Hint (+${MASTERY_REWARDS.ASSISTED_MISSION_SCORE} Assisted Practice pts)`
+                        : lastMissionAssistedKind === 'previously_wrong'
+                          ? `Correct after Prior Wrong Attempt (+${MASTERY_REWARDS.ASSISTED_MISSION_SCORE} Assisted Practice pts)`
+                          : 'Brilliant Independent Thinking!'}
                     </span>
                   </>
                 ) : (
@@ -1429,6 +1613,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                   soundEngine.playTick();
                   if (!showHint) {
                     setCurrentMissionHintUsed(true);
+                    onRecordMissionHint(variantKind, currentQ.id);
                   }
                   setShowHint((h) => !h);
                 }}

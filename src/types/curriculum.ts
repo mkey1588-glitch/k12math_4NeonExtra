@@ -204,11 +204,41 @@ export interface BuilderSubmissionSnapshot {
   passed: boolean;
   feedbackStatus: string;
   hintExposedBeforeSubmission: boolean;
+  recordedAt?: number;
 }
+
+export interface MissionSubmissionSnapshot {
+  optionIndex: number;
+  correct: boolean;
+  hintExposedBeforeSubmission: boolean;
+  recordedAt: number;
+}
+
+export interface DurableItemEvidence {
+  itemKey: string;
+  profileMode: ProfileMode;
+  conceptId: string;
+  variantKind: ChallengeVariantKind;
+  itemKind: 'builder' | 'mission';
+  itemId: string;
+  hintExposed: boolean;
+  hintExposedAt?: number;
+  wrongSubmissions: number;
+  firstBuilderSubmission?: BuilderSubmissionSnapshot | null;
+  firstMissionSubmission?: MissionSubmissionSnapshot | null;
+  updatedAt: number;
+}
+
+export type ProgressProvenance =
+  | 'verified_item_evidence'
+  | 'legacy_v1_migrated'
+  | 'legacy_v2_without_item_ledger'
+  | 'legacy_ambiguous_practice';
 
 export interface MissionAttemptEvidence {
   questionId: string;
   hintUsed: boolean;
+  previouslyWrong?: boolean;
   firstOptionIndex: number | null;
   correct: boolean;
   independent: boolean;
@@ -254,6 +284,7 @@ export interface ChallengeEvidenceRecord {
   missionCorrectCount: number;
   missionTotalCount: number;
   missionHintsUsedCount: number;
+  missionPreviouslyWrongCount?: number;
   independentMissionCorrectCount: number;
   assistedMissionCorrectCount: number;
   missionEvidence: MissionAttemptEvidence[];
@@ -305,6 +336,10 @@ export interface ConceptProgress {
   highestRewardedScore: number;
   /** Set when migrated from a legacy v1 record lacking verifiable mastery evidence. */
   legacyPracticeOnly?: boolean;
+  /** Provenance label distinguishing verified item-level evidence from older or legacy saves. */
+  provenance?: ProgressProvenance;
+  /** Durable per-item evidence keyed by profile::concept::variant::item, written immediately when hints or checks occur. */
+  itemEvidence?: Record<string, DurableItemEvidence>;
   lastEvidence?: ChallengeEvidenceRecord;
   processedAttemptIds?: string[];
   lastPlayedAt?: number;

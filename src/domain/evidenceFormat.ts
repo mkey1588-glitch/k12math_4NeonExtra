@@ -3,7 +3,9 @@ import type {
   BuilderSubmissionSnapshot,
   ChallengeEvidenceRecord,
   ChallengeOutcomeKind,
+  ProgressProvenance,
 } from '../types/curriculum';
+import type { VariantItemHistorySummary } from './progressEngine';
 
 export function formatBuilderSubmissionValue(
   mode: BuilderChallengeConfig['mode'],
@@ -109,8 +111,60 @@ export function getAssistanceTags(
   if (rec.missionHintsUsedCount > 0) {
     tags.push(`Mission hints used: ${rec.missionHintsUsedCount}/${rec.missionTotalCount}`);
   }
+  if ((rec.missionPreviouslyWrongCount ?? 0) > 0) {
+    tags.push(
+      `Mission previously corrected: ${rec.missionPreviouslyWrongCount}/${rec.missionTotalCount}`
+    );
+  }
   if (!rec.wasAssisted && rec.outcome === 'independent_full_mastery') {
     tags.push('Zero hints · 1st-try builder · All missions unaided');
   }
   return tags;
+}
+
+export function getVariantHistoryTags(
+  summary: VariantItemHistorySummary,
+  mode?: BuilderChallengeConfig['mode']
+): string[] {
+  const tags: string[] = [];
+  const firstVal = mode ? formatBuilderSubmissionValue(mode, summary.builderFirstSubmission) : null;
+
+  if (summary.builderHintExposed) {
+    tags.push('Builder Hint Crystal used');
+  }
+  if (summary.builderWrongSubmissions > 0) {
+    tags.push(
+      `Builder corrected after ${summary.builderWrongSubmissions} prior check${
+        summary.builderWrongSubmissions > 1 ? 's' : ''
+      }${firstVal ? ` (first try: ${firstVal})` : ''}`
+    );
+  }
+  if (summary.missionHintIds.length > 0) {
+    tags.push(
+      `Mission hint recorded (${summary.missionHintIds.length} item${
+        summary.missionHintIds.length > 1 ? 's' : ''
+      })`
+    );
+  }
+  if (summary.missionWrongIds.length > 0) {
+    tags.push(
+      `Mission wrong check recorded (${summary.missionWrongIds.length} item${
+        summary.missionWrongIds.length > 1 ? 's' : ''
+      })`
+    );
+  }
+  return tags;
+}
+
+export function getProvenanceLabel(provenance?: ProgressProvenance): string | null {
+  switch (provenance) {
+    case 'legacy_v1_migrated':
+      return 'Legacy v1 Save — Prior Mastery Preserved (Hint History Unknown)';
+    case 'legacy_v2_without_item_ledger':
+      return 'Older Save Format — Prior Mastery Preserved (Pre-Submission Hint History Unknown)';
+    case 'legacy_ambiguous_practice':
+      return 'Legacy Save — Prior Practice Only (Insufficient Mastery Evidence)';
+    default:
+      return null;
+  }
 }

@@ -1,17 +1,113 @@
 import type {
+  BuilderSubmissionSnapshot,
   ChallengeEvidenceInput,
   ChallengeEvidenceRecord,
   ChallengeOutcomeKind,
+  ChallengeVariantKind,
   ConceptProgress,
+  DurableItemEvidence,
   ExplanationLens,
   GameProgressState,
+  MissionAttemptEvidence,
+  MissionSubmissionSnapshot,
   ProfileMode,
+  ProgressProvenance,
 } from '../types/curriculum';
 
 export const LEGACY_STORAGE_KEY_V1 = 'lumina_k12_math_progress_v1';
 export const LEARNER_STORAGE_KEY_V2 = 'lumina_k12_math_progress_v2';
 export const DEMO_STORAGE_KEY_V2 = 'lumina_k12_math_demo_profile_v2';
 export const ACTIVE_PROFILE_KEY = 'lumina_k12_active_profile_v2';
+
+/** Deterministic item key: profile::concept::variant::builder */
+export function makeBuilderItemKey(
+  profileMode: ProfileMode,
+  conceptId: string,
+  variantKind: ChallengeVariantKind
+): string {
+  return `${profileMode}::${conceptId}::${variantKind}::builder`;
+}
+
+/** Deterministic item key: profile::concept::variant::mission::questionId */
+export function makeMissionItemKey(
+  profileMode: ProfileMode,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  questionId: string
+): string {
+  return `${profileMode}::${conceptId}::${variantKind}::mission::${questionId}`;
+}
+
+export function getDurableBuilderEvidence(
+  progress: Pick<GameProgressState, 'profileMode' | 'concepts'>,
+  conceptId: string,
+  variantKind: ChallengeVariantKind
+): DurableItemEvidence | undefined {
+  const key = makeBuilderItemKey(progress.profileMode, conceptId, variantKind);
+  return progress.concepts[conceptId]?.itemEvidence?.[key];
+}
+
+export function getDurableMissionEvidence(
+  progress: Pick<GameProgressState, 'profileMode' | 'concepts'>,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  questionId: string
+): DurableItemEvidence | undefined {
+  const key = makeMissionItemKey(progress.profileMode, conceptId, variantKind, questionId);
+  return progress.concepts[conceptId]?.itemEvidence?.[key];
+}
+
+export interface VariantItemHistorySummary {
+  variantKind: ChallengeVariantKind;
+  builderHintExposed: boolean;
+  builderWrongSubmissions: number;
+  builderFirstSubmission: BuilderSubmissionSnapshot | null;
+  missionHintIds: string[];
+  missionWrongIds: string[];
+  hasAnyAssistance: boolean;
+}
+
+/** Summarize durable per-item assistance recorded for a specific profile, concept, and challenge variant. */
+export function summarizeVariantItemHistory(
+  progress: Pick<GameProgressState, 'profileMode' | 'concepts'>,
+  conceptId: string,
+  variantKind: ChallengeVariantKind
+): VariantItemHistorySummary {
+  const entry = progress.concepts[conceptId];
+  const ledger = entry?.itemEvidence ?? {};
+  const builderItem = ledger[makeBuilderItemKey(progress.profileMode, conceptId, variantKind)];
+  const missionPrefix = `${progress.profileMode}::${conceptId}::${variantKind}::mission::`;
+
+  const missionHintIds: string[] = [];
+  const missionWrongIds: string[] = [];
+
+  for (const [key, item] of Object.entries(ledger)) {
+    if (!key.startsWith(missionPrefix) || item.itemKind !== 'mission') continue;
+    if (item.hintExposed) missionHintIds.push(item.itemId);
+    if (item.wrongSubmissions > 0 || (item.firstMissionSubmission && !item.firstMissionSubmission.correct)) {
+      missionWrongIds.push(item.itemId);
+    }
+  }
+
+  const builderHintExposed = Boolean(builderItem?.hintExposed);
+  const builderWrongSubmissions = builderItem?.wrongSubmissions ?? 0;
+  const builderFirstSubmission = builderItem?.firstBuilderSubmission ?? null;
+  const hasAnyAssistance =
+    builderHintExposed ||
+    builderWrongSubmissions > 0 ||
+    missionHintIds.length > 0 ||
+    missionWrongIds.length > 0;
+
+  return {
+    variantKind,
+    builderHintExposed,
+    builderWrongSubmissions,
+    builderFirstSubmission,
+    missionHintIds,
+    missionWrongIds,
+    hasAnyAssistance,
+  };
+}
 
 /** Documented scoring and reward constants */
 export const MASTERY_REWARDS = {
@@ -60,6 +156,7 @@ export function createEmptyConceptProgress(): ConceptProgress {
     assistedPracticeRewardClaimed: false,
     highestRewardedStars: 0,
     highestRewardedScore: 0,
+    itemEvidence: {},
     processedAttemptIds: [],
   };
 }
@@ -143,6 +240,21 @@ export function createDemoShowcaseProgress(): GameProgressState {
     assistedPracticeRewardClaimed: false,
     highestRewardedStars: 3,
     highestRewardedScore: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
+    provenance: 'verified_item_evidence',
+    itemEvidence: {
+      [makeBuilderItemKey('demo', 'k-counting-subitizing', 'primary')]: {
+        itemKey: makeBuilderItemKey('demo', 'k-counting-subitizing', 'primary'),
+        profileMode: 'demo',
+        conceptId: 'k-counting-subitizing',
+        variantKind: 'primary',
+        itemKind: 'builder',
+        itemId: 'builder',
+        hintExposed: false,
+        wrongSubmissions: 0,
+        firstBuilderSubmission: countingEvidence.builderFirstSubmission,
+        updatedAt: 1796000000000,
+      },
+    },
     lastEvidence: countingEvidence,
     processedAttemptIds: ['demo-seed-counting'],
     lastPlayedAt: 1796000000000,
@@ -206,6 +318,7 @@ export function evaluateAssessedStars(input: {
   missionCorrectCount: number;
   missionTotalCount: number;
   missionHintsUsedCount?: number;
+  missionPreviouslyWrongCount?: number;
   independentMissionCorrectCount?: number;
   score: number;
   priorStandardItemAssisted?: boolean;
@@ -215,12 +328,16 @@ export function evaluateAssessedStars(input: {
   const builderHintUsed = Boolean(input.builderHintUsed);
   const builderWrongSubmissions = Math.max(0, Math.round(input.builderWrongSubmissions ?? 0));
   const missionHintsUsed = Math.max(0, Math.min(missionTotal, Math.round(input.missionHintsUsedCount ?? 0)));
+  const missionPreviouslyWrong = Math.max(
+    0,
+    Math.min(missionTotal, Math.round(input.missionPreviouslyWrongCount ?? 0))
+  );
   const priorStandardItemAssisted = Boolean(input.priorStandardItemAssisted);
 
   const indMissions =
     typeof input.independentMissionCorrectCount === 'number'
       ? Math.max(0, Math.min(missionCorrect, Math.round(input.independentMissionCorrectCount)))
-      : Math.max(0, missionCorrect - missionHintsUsed);
+      : Math.max(0, missionCorrect - missionHintsUsed - missionPreviouslyWrong);
   const asstMissions = Math.max(0, missionCorrect - indMissions);
 
   const builderCorrect = input.builderStatus === 'correct';
@@ -231,7 +348,11 @@ export function evaluateAssessedStars(input: {
   const assistedCorrectCount = (builderAssisted ? 1 : 0) + asstMissions;
   const totalCorrect = independentCorrectCount + assistedCorrectCount;
   const totalItems = 1 + missionTotal;
-  const wasAssisted = builderHintUsed || builderWrongSubmissions > 0 || missionHintsUsed > 0;
+  const wasAssisted =
+    builderHintUsed ||
+    builderWrongSubmissions > 0 ||
+    missionHintsUsed > 0 ||
+    missionPreviouslyWrong > 0;
 
   // 1. Zero evidence
   if (input.score <= 0 || totalCorrect === 0) {
@@ -305,6 +426,11 @@ export function evaluateAssessedStars(input: {
   if (missionHintsUsed > 0) {
     assistanceNotes.push(
       `a hint was used on ${missionHintsUsed} mission${missionHintsUsed > 1 ? 's' : ''}`
+    );
+  }
+  if (missionPreviouslyWrong > 0) {
+    assistanceNotes.push(
+      `${missionPreviouslyWrong} mission${missionPreviouslyWrong > 1 ? 's were' : ' was'} previously answered incorrectly on this item`
     );
   }
   const wrongMissions = missionTotal - missionCorrect;
@@ -414,7 +540,222 @@ export function recomputeBadges(concepts: Record<string, ConceptProgress>): stri
   return badges;
 }
 
-/** Record an assessed challenge submission with strict idempotency & non-repeating bonuses. */
+/**
+ * Immediately persist answer-revealing Hint Crystal exposure on a builder item,
+ * keyed by profile, concept, variant, and stable builder identity.
+ * Does NOT award XP, stars, or increment completed attempts.
+ */
+export function applyBuilderHintExposed(
+  prev: GameProgressState,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  timestamp: number = Date.now()
+): GameProgressState {
+  const existing = prev.concepts[conceptId] ?? createEmptyConceptProgress();
+  const itemKey = makeBuilderItemKey(prev.profileMode, conceptId, variantKind);
+  const existingLedger = existing.itemEvidence ?? {};
+  const prevItem = existingLedger[itemKey];
+
+  if (prevItem?.hintExposed) return prev;
+
+  const nextItem: DurableItemEvidence = {
+    itemKey,
+    profileMode: prev.profileMode,
+    conceptId,
+    variantKind,
+    itemKind: 'builder',
+    itemId: 'builder',
+    hintExposed: true,
+    hintExposedAt: prevItem?.hintExposedAt ?? timestamp,
+    wrongSubmissions: prevItem?.wrongSubmissions ?? 0,
+    firstBuilderSubmission: prevItem?.firstBuilderSubmission ?? null,
+    updatedAt: timestamp,
+  };
+
+  return {
+    ...prev,
+    concepts: {
+      ...prev.concepts,
+      [conceptId]: {
+        ...existing,
+        provenance: 'verified_item_evidence',
+        primaryExposedWithHelp:
+          variantKind === 'primary' ? true : existing.primaryExposedWithHelp,
+        itemEvidence: {
+          ...existingLedger,
+          [itemKey]: nextItem,
+        },
+        lastPlayedAt: timestamp,
+      },
+    },
+  };
+}
+
+/**
+ * Immediately persist a builder Lock In & Check submission (preserving the original first submission
+ * and accumulating failed checks durably before any challenge completion).
+ */
+export function applyBuilderCheckRecorded(
+  prev: GameProgressState,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  snapshot: BuilderSubmissionSnapshot,
+  timestamp: number = Date.now()
+): GameProgressState {
+  const existing = prev.concepts[conceptId] ?? createEmptyConceptProgress();
+  const itemKey = makeBuilderItemKey(prev.profileMode, conceptId, variantKind);
+  const existingLedger = existing.itemEvidence ?? {};
+  const prevItem = existingLedger[itemKey];
+
+  const hintExposed = Boolean(prevItem?.hintExposed || snapshot.hintExposedBeforeSubmission);
+  const wrongSubmissions = (prevItem?.wrongSubmissions ?? 0) + (snapshot.passed ? 0 : 1);
+  const firstBuilderSubmission: BuilderSubmissionSnapshot = prevItem?.firstBuilderSubmission ?? {
+    ...snapshot,
+    hintExposedBeforeSubmission: hintExposed,
+    recordedAt: snapshot.recordedAt ?? timestamp,
+  };
+
+  const nextItem: DurableItemEvidence = {
+    itemKey,
+    profileMode: prev.profileMode,
+    conceptId,
+    variantKind,
+    itemKind: 'builder',
+    itemId: 'builder',
+    hintExposed,
+    hintExposedAt: prevItem?.hintExposedAt ?? (hintExposed ? timestamp : undefined),
+    wrongSubmissions,
+    firstBuilderSubmission,
+    updatedAt: timestamp,
+  };
+
+  return {
+    ...prev,
+    concepts: {
+      ...prev.concepts,
+      [conceptId]: {
+        ...existing,
+        provenance: 'verified_item_evidence',
+        primaryExposedWithHelp:
+          variantKind === 'primary' && (hintExposed || wrongSubmissions > 0)
+            ? true
+            : existing.primaryExposedWithHelp,
+        itemEvidence: {
+          ...existingLedger,
+          [itemKey]: nextItem,
+        },
+        lastPlayedAt: timestamp,
+      },
+    },
+  };
+}
+
+/**
+ * Immediately persist answer-revealing mentor hint exposure on a mission item,
+ * keyed by profile, concept, variant, and stable questionId.
+ */
+export function applyMissionHintExposed(
+  prev: GameProgressState,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  questionId: string,
+  timestamp: number = Date.now()
+): GameProgressState {
+  const existing = prev.concepts[conceptId] ?? createEmptyConceptProgress();
+  const itemKey = makeMissionItemKey(prev.profileMode, conceptId, variantKind, questionId);
+  const existingLedger = existing.itemEvidence ?? {};
+  const prevItem = existingLedger[itemKey];
+
+  if (prevItem?.hintExposed) return prev;
+
+  const nextItem: DurableItemEvidence = {
+    itemKey,
+    profileMode: prev.profileMode,
+    conceptId,
+    variantKind,
+    itemKind: 'mission',
+    itemId: questionId,
+    hintExposed: true,
+    hintExposedAt: prevItem?.hintExposedAt ?? timestamp,
+    wrongSubmissions: prevItem?.wrongSubmissions ?? 0,
+    firstMissionSubmission: prevItem?.firstMissionSubmission ?? null,
+    updatedAt: timestamp,
+  };
+
+  return {
+    ...prev,
+    concepts: {
+      ...prev.concepts,
+      [conceptId]: {
+        ...existing,
+        provenance: 'verified_item_evidence',
+        primaryExposedWithHelp:
+          variantKind === 'primary' ? true : existing.primaryExposedWithHelp,
+        itemEvidence: {
+          ...existingLedger,
+          [itemKey]: nextItem,
+        },
+        lastPlayedAt: timestamp,
+      },
+    },
+  };
+}
+
+/**
+ * Immediately persist a mission's first answer selection (preserving the original first submission
+ * and wrong-answer history durably before any challenge completion).
+ */
+export function applyMissionSubmissionRecorded(
+  prev: GameProgressState,
+  conceptId: string,
+  variantKind: ChallengeVariantKind,
+  questionId: string,
+  submission: MissionSubmissionSnapshot
+): GameProgressState {
+  const existing = prev.concepts[conceptId] ?? createEmptyConceptProgress();
+  const itemKey = makeMissionItemKey(prev.profileMode, conceptId, variantKind, questionId);
+  const existingLedger = existing.itemEvidence ?? {};
+  const prevItem = existingLedger[itemKey];
+
+  const hintExposed = Boolean(prevItem?.hintExposed || submission.hintExposedBeforeSubmission);
+  const wrongSubmissions = (prevItem?.wrongSubmissions ?? 0) + (submission.correct ? 0 : 1);
+  const firstMissionSubmission: MissionSubmissionSnapshot = prevItem?.firstMissionSubmission ?? {
+    ...submission,
+    hintExposedBeforeSubmission: hintExposed,
+  };
+
+  const nextItem: DurableItemEvidence = {
+    itemKey,
+    profileMode: prev.profileMode,
+    conceptId,
+    variantKind,
+    itemKind: 'mission',
+    itemId: questionId,
+    hintExposed,
+    hintExposedAt: prevItem?.hintExposedAt ?? (hintExposed ? submission.recordedAt : undefined),
+    wrongSubmissions,
+    firstMissionSubmission,
+    updatedAt: submission.recordedAt,
+  };
+
+  return {
+    ...prev,
+    concepts: {
+      ...prev.concepts,
+      [conceptId]: {
+        ...existing,
+        provenance: 'verified_item_evidence',
+        itemEvidence: {
+          ...existingLedger,
+          [itemKey]: nextItem,
+        },
+        lastPlayedAt: submission.recordedAt,
+      },
+    },
+  };
+}
+
+/** Record an assessed challenge submission with authoritative durable item merging, strict idempotency & non-repeating bonuses. */
 export function applyChallengeSubmission(
   prev: GameProgressState,
   conceptId: string,
@@ -428,12 +769,225 @@ export function applyChallengeSubmission(
     return { nextState: prev, evidence: existing.lastEvidence, duplicate: true };
   }
 
-  const sanitizedScore = Math.max(
+  const completedAt = input.completedAt ?? Date.now();
+  const variantKind = input.variantKind ?? 'primary';
+  const existingLedger = existing.itemEvidence ?? {};
+  const nextLedger: Record<string, DurableItemEvidence> = { ...existingLedger };
+
+  // 1. Authoritatively merge builder evidence with durable per-item record
+  const builderKey = makeBuilderItemKey(prev.profileMode, conceptId, variantKind);
+  const durableBuilder = existingLedger[builderKey];
+  const effectiveBuilderHintUsed = Boolean(input.builderHintUsed || durableBuilder?.hintExposed);
+  const effectiveBuilderWrongSubmissions = Math.max(
+    Math.max(0, Math.round(input.builderWrongSubmissions ?? 0)),
+    durableBuilder?.wrongSubmissions ?? 0
+  );
+  const effectiveBuilderFirstSubmission =
+    durableBuilder?.firstBuilderSubmission ?? input.builderFirstSubmission ?? null;
+
+  if (
+    effectiveBuilderHintUsed ||
+    effectiveBuilderWrongSubmissions > 0 ||
+    effectiveBuilderFirstSubmission !== null
+  ) {
+    nextLedger[builderKey] = {
+      itemKey: builderKey,
+      profileMode: prev.profileMode,
+      conceptId,
+      variantKind,
+      itemKind: 'builder',
+      itemId: 'builder',
+      hintExposed: effectiveBuilderHintUsed,
+      hintExposedAt:
+        durableBuilder?.hintExposedAt ?? (effectiveBuilderHintUsed ? completedAt : undefined),
+      wrongSubmissions: effectiveBuilderWrongSubmissions,
+      firstBuilderSubmission: effectiveBuilderFirstSubmission,
+      updatedAt: completedAt,
+    };
+  }
+
+  // 2. Authoritatively merge mission evidence with durable per-item records & recompute score if needed
+  const inputMissions = input.missionEvidence ?? [];
+  let effectiveMissionEvidence: MissionAttemptEvidence[] = [];
+  let effectiveMissionCorrectCount = Math.max(0, Math.round(input.missionCorrectCount));
+  let effectiveMissionHintsUsedCount = Math.max(0, Math.round(input.missionHintsUsedCount ?? 0));
+  let effectiveMissionPreviouslyWrongCount = 0;
+  let effectiveIndependentMissionCorrectCount =
+    typeof input.independentMissionCorrectCount === 'number'
+      ? Math.max(0, Math.round(input.independentMissionCorrectCount))
+      : Math.max(0, effectiveMissionCorrectCount - effectiveMissionHintsUsedCount);
+
+  let authoritativeScore = Math.max(
     0,
     Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, Math.round(input.score))
   );
+  let authoritativeAssistedScore = Math.max(
+    0,
+    Math.min(authoritativeScore, Math.round(input.assistedScore ?? 0))
+  );
+  let authoritativeIndependentScore =
+    typeof input.independentScore === 'number'
+      ? Math.max(0, Math.min(authoritativeScore, Math.round(input.independentScore)))
+      : Math.max(0, authoritativeScore - authoritativeAssistedScore);
 
-  const variantKind = input.variantKind ?? 'primary';
+  if (inputMissions.length > 0) {
+    let indScore = 0;
+    let asstScore = 0;
+    let streak = 0;
+
+    if (input.builderStatus === 'correct') {
+      if (!effectiveBuilderHintUsed && effectiveBuilderWrongSubmissions === 0) {
+        indScore += MASTERY_REWARDS.BUILDER_SCORE;
+        streak = 1;
+      } else {
+        asstScore += MASTERY_REWARDS.ASSISTED_BUILDER_SCORE;
+        streak = 0;
+      }
+    }
+
+    let corrCount = 0;
+    let hintCount = 0;
+    let prevWrongCount = 0;
+    let indMissionCount = 0;
+
+    effectiveMissionEvidence = inputMissions.map((m) => {
+      const mKey = makeMissionItemKey(prev.profileMode, conceptId, variantKind, m.questionId);
+      const durableMission = existingLedger[mKey];
+      const hintUsed = Boolean(m.hintUsed || durableMission?.hintExposed);
+      // Previously wrong applies ONLY when the learner answers correctly AFTER an earlier recorded wrong submission on this item
+      const previouslyWrong = Boolean(
+        m.correct &&
+          (m.previouslyWrong ||
+            (durableMission?.firstMissionSubmission &&
+              !durableMission.firstMissionSubmission.correct))
+      );
+      const independent = Boolean(m.correct && !hintUsed && !previouslyWrong);
+
+      if (m.correct) corrCount += 1;
+      if (hintUsed) hintCount += 1;
+      if (previouslyWrong) prevWrongCount += 1;
+      if (independent) {
+        indMissionCount += 1;
+        streak += 1;
+        indScore +=
+          MASTERY_REWARDS.MISSION_BASE_SCORE + streak * MASTERY_REWARDS.STREAK_BONUS_STEP;
+      } else if (m.correct) {
+        streak = 0;
+        asstScore += MASTERY_REWARDS.ASSISTED_MISSION_SCORE;
+      } else {
+        streak = 0;
+      }
+
+      const prevFirst = durableMission?.firstMissionSubmission ?? null;
+      const recordedFirst: MissionSubmissionSnapshot | null =
+        prevFirst ??
+        (m.firstOptionIndex !== null
+          ? {
+              optionIndex: m.firstOptionIndex,
+              correct: m.correct,
+              hintExposedBeforeSubmission: hintUsed,
+              recordedAt: completedAt,
+            }
+          : null);
+
+      nextLedger[mKey] = {
+        itemKey: mKey,
+        profileMode: prev.profileMode,
+        conceptId,
+        variantKind,
+        itemKind: 'mission',
+        itemId: m.questionId,
+        hintExposed: hintUsed,
+        hintExposedAt: durableMission?.hintExposedAt ?? (hintUsed ? completedAt : undefined),
+        wrongSubmissions: Math.max(
+          durableMission?.wrongSubmissions ?? 0,
+          m.correct ? 0 : 1
+        ),
+        firstMissionSubmission: recordedFirst,
+        updatedAt: completedAt,
+      };
+
+      return {
+        ...m,
+        hintUsed,
+        previouslyWrong,
+        independent,
+      };
+    });
+
+    effectiveMissionCorrectCount = corrCount;
+    effectiveMissionHintsUsedCount = hintCount;
+    effectiveMissionPreviouslyWrongCount = prevWrongCount;
+    effectiveIndependentMissionCorrectCount = indMissionCount;
+    authoritativeIndependentScore = indScore;
+    authoritativeAssistedScore = asstScore;
+    authoritativeScore = Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, indScore + asstScore);
+  } else {
+    // Fallback path for direct unit calls without per-mission array: still honor any durable variant item evidence!
+    const variantSummary = summarizeVariantItemHistory(prev, conceptId, variantKind);
+    const durableMissionHintCount = variantSummary.missionHintIds.length;
+    const durableMissionWrongCount =
+      effectiveMissionCorrectCount > 0 ? variantSummary.missionWrongIds.length : 0;
+
+    const durableOverrodeBuilder =
+      (effectiveBuilderHintUsed && !input.builderHintUsed) ||
+      effectiveBuilderWrongSubmissions > Math.max(0, Math.round(input.builderWrongSubmissions ?? 0));
+    const durableOverrodeMissions =
+      durableMissionHintCount > effectiveMissionHintsUsedCount || durableMissionWrongCount > 0;
+
+    effectiveMissionHintsUsedCount = Math.max(
+      effectiveMissionHintsUsedCount,
+      Math.min(input.missionTotalCount, durableMissionHintCount)
+    );
+    effectiveMissionPreviouslyWrongCount = Math.min(
+      Math.max(0, effectiveMissionCorrectCount - effectiveMissionHintsUsedCount),
+      durableMissionWrongCount
+    );
+    effectiveIndependentMissionCorrectCount = Math.max(
+      0,
+      Math.min(
+        effectiveIndependentMissionCorrectCount,
+        effectiveMissionCorrectCount -
+          effectiveMissionHintsUsedCount -
+          effectiveMissionPreviouslyWrongCount
+      )
+    );
+
+    if (durableOverrodeBuilder || durableOverrodeMissions) {
+      let indScore = 0;
+      let asstScore = 0;
+      let streak = 0;
+      if (input.builderStatus === 'correct') {
+        if (!effectiveBuilderHintUsed && effectiveBuilderWrongSubmissions === 0) {
+          indScore += MASTERY_REWARDS.BUILDER_SCORE;
+          streak = 1;
+        } else {
+          asstScore += MASTERY_REWARDS.ASSISTED_BUILDER_SCORE;
+          streak = 0;
+        }
+      }
+      const asstMissions = Math.max(
+        0,
+        effectiveMissionCorrectCount - effectiveIndependentMissionCorrectCount
+      );
+      for (let i = 0; i < effectiveIndependentMissionCorrectCount; i += 1) {
+        streak += 1;
+        indScore +=
+          MASTERY_REWARDS.MISSION_BASE_SCORE + streak * MASTERY_REWARDS.STREAK_BONUS_STEP;
+      }
+      asstScore += asstMissions * MASTERY_REWARDS.ASSISTED_MISSION_SCORE;
+      authoritativeIndependentScore = indScore;
+      authoritativeAssistedScore = asstScore;
+      authoritativeScore = Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, indScore + asstScore);
+    }
+  }
+
+  const sanitizedScore = Math.max(
+    0,
+    Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, Math.round(authoritativeScore))
+  );
+
+  // Fallback guard for older v2 saves that flagged primaryExposedWithHelp without an item ledger
   const priorStandardItemAssisted =
     variantKind === 'primary' &&
     Boolean(existing.primaryExposedWithHelp) &&
@@ -441,12 +995,13 @@ export function applyChallengeSubmission(
 
   const evalRes = evaluateAssessedStars({
     builderStatus: input.builderStatus,
-    builderHintUsed: input.builderHintUsed,
-    builderWrongSubmissions: input.builderWrongSubmissions,
-    missionCorrectCount: input.missionCorrectCount,
+    builderHintUsed: effectiveBuilderHintUsed,
+    builderWrongSubmissions: effectiveBuilderWrongSubmissions,
+    missionCorrectCount: effectiveMissionCorrectCount,
     missionTotalCount: input.missionTotalCount,
-    missionHintsUsedCount: input.missionHintsUsedCount,
-    independentMissionCorrectCount: input.independentMissionCorrectCount,
+    missionHintsUsedCount: effectiveMissionHintsUsedCount,
+    missionPreviouslyWrongCount: effectiveMissionPreviouslyWrongCount,
+    independentMissionCorrectCount: effectiveIndependentMissionCorrectCount,
     score: sanitizedScore,
     priorStandardItemAssisted,
   });
@@ -454,17 +1009,17 @@ export function applyChallengeSubmission(
   // Separate independent score (eligible for mastery XP) from assisted score (practice only)
   const sanitizedAssistedScore = Math.max(
     0,
-    Math.min(sanitizedScore, Math.round(input.assistedScore ?? 0))
+    Math.min(sanitizedScore, Math.round(authoritativeAssistedScore))
   );
-  const rawIndependentScore =
-    typeof input.independentScore === 'number'
-      ? Math.max(0, Math.min(sanitizedScore, Math.round(input.independentScore)))
-      : Math.max(0, sanitizedScore - sanitizedAssistedScore);
-  // If replaying a previously-assisted Standard item, cap newly rewarded score at the already-rewarded threshold
-  // (or 450, the assisted 2-star ceiling) so replaying an exposed item cannot farm the full-mastery score XP.
-  const sanitizedIndependentScore = priorStandardItemAssisted
-    ? Math.min(rawIndependentScore, Math.max(existing.highestRewardedScore, 450))
-    : rawIndependentScore;
+  const rawIndependentScore = Math.max(
+    0,
+    Math.min(sanitizedScore, Math.round(authoritativeIndependentScore))
+  );
+  // If replaying a previously-assisted Standard item without item-level breakdown, cap score at assisted ceiling
+  const sanitizedIndependentScore =
+    priorStandardItemAssisted && evalRes.wasAssisted && evalRes.assessedStars <= 2
+      ? Math.min(rawIndependentScore, Math.max(existing.highestRewardedScore, 450))
+      : rawIndependentScore;
 
   let masteryXpAwarded = 0;
   let practiceXpAwarded = 0;
@@ -526,25 +1081,25 @@ export function applyChallengeSubmission(
   // When evalRes.outcome === 'no_evidence' (score === 0 or 0 correct):
   // masteryXpAwarded = 0, practiceXpAwarded = 0, assessedStars = 0!
 
-  const completedAt = input.completedAt ?? Date.now();
   const evidence: ChallengeEvidenceRecord = {
     attemptId: input.attemptId,
-    variantKind: input.variantKind ?? 'primary',
+    variantKind,
     variantLabel:
       input.variantLabel ??
-      ((input.variantKind ?? 'primary') === 'fresh' ? 'Fresh Alternative Challenge' : 'Standard Challenge'),
+      (variantKind === 'fresh' ? 'Fresh Alternative Challenge' : 'Standard Challenge'),
     builderStatus: input.builderStatus,
-    builderHintUsed: Boolean(input.builderHintUsed),
-    builderWrongSubmissions: Math.max(0, Math.round(input.builderWrongSubmissions ?? 0)),
+    builderHintUsed: effectiveBuilderHintUsed,
+    builderWrongSubmissions: effectiveBuilderWrongSubmissions,
     builderIndependent: evalRes.builderIndependent,
     builderAssisted: evalRes.builderAssisted,
-    builderFirstSubmission: input.builderFirstSubmission ?? null,
-    missionCorrectCount: Math.max(0, Math.round(input.missionCorrectCount)),
+    builderFirstSubmission: effectiveBuilderFirstSubmission,
+    missionCorrectCount: effectiveMissionCorrectCount,
     missionTotalCount: Math.max(1, Math.round(input.missionTotalCount)),
-    missionHintsUsedCount: Math.max(0, Math.round(input.missionHintsUsedCount ?? 0)),
+    missionHintsUsedCount: effectiveMissionHintsUsedCount,
+    missionPreviouslyWrongCount: effectiveMissionPreviouslyWrongCount,
     independentMissionCorrectCount: evalRes.independentMissionCorrectCount,
     assistedMissionCorrectCount: evalRes.assistedMissionCorrectCount,
-    missionEvidence: input.missionEvidence ?? [],
+    missionEvidence: effectiveMissionEvidence,
     independentCorrectCount: evalRes.independentCorrectCount,
     assistedCorrectCount: evalRes.assistedCorrectCount,
     totalCorrect: evalRes.totalCorrect,
@@ -591,6 +1146,8 @@ export function applyChallengeSubmission(
     highestRewardedStars,
     highestRewardedScore,
     legacyPracticeOnly: nextAssessedStars >= 1 ? false : existing.legacyPracticeOnly,
+    provenance: 'verified_item_evidence',
+    itemEvidence: nextLedger,
     lastEvidence: evidence,
     processedAttemptIds: [...processedIds.slice(-19), input.attemptId],
     lastPlayedAt: completedAt,
@@ -739,6 +1296,86 @@ export function migrateProgressPayload(
           ? c.hasIndependentFullMastery
           : assessed === 3 && !(c.lastEvidence?.wasAssisted ?? false);
 
+      // Normalize item-level evidence ledger and backfill any known builder/mission evidence from lastEvidence
+      const normalizedItemEvidence: Record<string, DurableItemEvidence> = {};
+      if (c.itemEvidence && typeof c.itemEvidence === 'object') {
+        for (const [k, item] of Object.entries(c.itemEvidence)) {
+          if (!item || typeof item !== 'object') continue;
+          // Enforce strict profile isolation even on malformed imported records
+          if (item.profileMode && item.profileMode !== profileMode) continue;
+          normalizedItemEvidence[k] = {
+            ...item,
+            profileMode,
+            conceptId: item.conceptId ?? id,
+            hintExposed: Boolean(item.hintExposed),
+            wrongSubmissions: Math.max(0, Math.round(item.wrongSubmissions ?? 0)),
+          };
+        }
+      }
+
+      if (c.lastEvidence && Object.keys(normalizedItemEvidence).length === 0) {
+        const ev = c.lastEvidence;
+        const evVariant: ChallengeVariantKind = ev.variantKind === 'fresh' ? 'fresh' : 'primary';
+        if (
+          ev.builderHintUsed ||
+          (ev.builderWrongSubmissions ?? 0) > 0 ||
+          ev.builderFirstSubmission
+        ) {
+          const bKey = makeBuilderItemKey(profileMode, id, evVariant);
+          normalizedItemEvidence[bKey] = {
+            itemKey: bKey,
+            profileMode,
+            conceptId: id,
+            variantKind: evVariant,
+            itemKind: 'builder',
+            itemId: 'builder',
+            hintExposed: Boolean(ev.builderHintUsed),
+            wrongSubmissions: Math.max(0, Math.round(ev.builderWrongSubmissions ?? 0)),
+            firstBuilderSubmission: ev.builderFirstSubmission ?? null,
+            updatedAt: ev.completedAt ?? Date.now(),
+          };
+        }
+        if (Array.isArray(ev.missionEvidence)) {
+          for (const m of ev.missionEvidence) {
+            if (!m?.questionId) continue;
+            const mKey = makeMissionItemKey(profileMode, id, evVariant, m.questionId);
+            normalizedItemEvidence[mKey] = {
+              itemKey: mKey,
+              profileMode,
+              conceptId: id,
+              variantKind: evVariant,
+              itemKind: 'mission',
+              itemId: m.questionId,
+              hintExposed: Boolean(m.hintUsed),
+              wrongSubmissions: m.correct ? 0 : 1,
+              firstMissionSubmission:
+                m.firstOptionIndex !== null
+                  ? {
+                      optionIndex: m.firstOptionIndex,
+                      correct: Boolean(m.correct),
+                      hintExposedBeforeSubmission: Boolean(m.hintUsed),
+                      recordedAt: ev.completedAt ?? Date.now(),
+                    }
+                  : null,
+              updatedAt: ev.completedAt ?? Date.now(),
+            };
+          }
+        }
+      }
+
+      const hasExplicitItemLedger =
+        Boolean(c.itemEvidence && Object.keys(c.itemEvidence).length > 0) ||
+        Boolean(c.lastEvidence && typeof c.lastEvidence.builderHintUsed === 'boolean');
+      const inferredProvenance: ProgressProvenance | undefined =
+        c.provenance ??
+        (c.legacyPracticeOnly
+          ? 'legacy_ambiguous_practice'
+          : hasExplicitItemLedger
+            ? 'verified_item_evidence'
+            : (c.attempts ?? 0) > 0 || assessed > 0
+              ? 'legacy_v2_without_item_ledger'
+              : undefined);
+
       normalizedConcepts[id] = {
         ...createEmptyConceptProgress(),
         ...c,
@@ -763,6 +1400,8 @@ export function migrateProgressPayload(
           c.primaryExposedWithHelp ||
             (c.lastEvidence?.variantKind === 'primary' && c.lastEvidence?.wasAssisted)
         ),
+        provenance: inferredProvenance,
+        itemEvidence: normalizedItemEvidence,
         processedAttemptIds: Array.isArray(c.processedAttemptIds) ? c.processedAttemptIds : [],
       };
     }
@@ -865,6 +1504,12 @@ export function migrateProgressPayload(
       highestRewardedStars: verifiedStars,
       highestRewardedScore: isGenuineMastery ? cappedScore : 0,
       legacyPracticeOnly: isAmbiguousOrZeroPractice ? true : undefined,
+      provenance: isGenuineMastery
+        ? 'legacy_v1_migrated'
+        : isAmbiguousOrZeroPractice
+          ? 'legacy_ambiguous_practice'
+          : undefined,
+      itemEvidence: {},
       lastPlayedAt: legacy.lastPlayedAt,
       processedAttemptIds: [],
     };

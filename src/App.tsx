@@ -18,6 +18,10 @@ export function App() {
     totalAttempts,
     markLensExplored,
     markLabExplored,
+    recordBuilderHint,
+    recordBuilderCheck,
+    recordMissionHint,
+    recordMissionSubmission,
     recordChallengeEvidence,
     switchProfileMode,
     resetDemoProfile,
@@ -152,6 +156,10 @@ export function App() {
             onJumpConcept={handleOpenConcept}
             onMarkLens={markLensExplored}
             onMarkLab={markLabExplored}
+            onRecordBuilderHint={recordBuilderHint}
+            onRecordBuilderCheck={recordBuilderCheck}
+            onRecordMissionHint={recordMissionHint}
+            onRecordMissionSubmission={recordMissionSubmission}
             onSubmitChallengeEvidence={recordChallengeEvidence}
           />
         ) : viewMode === 'galaxy' ? (

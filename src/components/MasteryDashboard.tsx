@@ -20,8 +20,13 @@ import {
   STAGE_ORDER,
   getRankForXp,
 } from '../data/stagesAndDomains';
-import { getConceptAssessedStars } from '../domain/progressEngine';
-import { getAssistanceTags, getOutcomeLabel } from '../domain/evidenceFormat';
+import { getConceptAssessedStars, summarizeVariantItemHistory } from '../domain/progressEngine';
+import {
+  getAssistanceTags,
+  getOutcomeLabel,
+  getProvenanceLabel,
+  getVariantHistoryTags,
+} from '../domain/evidenceFormat';
 import { StageCompanion } from './StageCompanion';
 import { soundEngine } from '../audio/soundEngine';
 
@@ -306,10 +311,21 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
         </div>
       </div>
 
-      {/* Recent Assessment Evidence Log (Persists Assisted Hints, Builder Corrections & Independent Mastery) */}
+      {/* Recent Assessment Evidence Log (Persists Pre-Submission Hints, Builder Corrections, Legacy Provenance & Independent Mastery) */}
       {(() => {
         const evidenceEntries = Object.entries(progress.concepts)
-          .filter(([id, c]) => Boolean(CONCEPT_BY_ID[id]) && (Boolean(c.lastEvidence) || c.legacyPracticeOnly))
+          .filter(([id, c]) => {
+            if (!CONCEPT_BY_ID[id]) return false;
+            const pHist = summarizeVariantItemHistory(progress, id, 'primary');
+            const fHist = summarizeVariantItemHistory(progress, id, 'fresh');
+            return (
+              Boolean(c.lastEvidence) ||
+              Boolean(c.legacyPracticeOnly) ||
+              Boolean(getProvenanceLabel(c.provenance)) ||
+              pHist.hasAnyAssistance ||
+              fHist.hasAnyAssistance
+            );
+          })
           .sort(([, a], [, b]) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0));
 
         if (evidenceEntries.length === 0) return null;
@@ -329,7 +345,22 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                 const node = CONCEPT_BY_ID[conceptId];
                 if (!node) return null;
                 const ev = entry.lastEvidence;
-                const tags = ev ? getAssistanceTags(ev, node.challenge.builderTask.mode) : [];
+                const pHist = summarizeVariantItemHistory(progress, conceptId, 'primary');
+                const fHist = summarizeVariantItemHistory(progress, conceptId, 'fresh');
+                const preTags = [
+                  ...getVariantHistoryTags(pHist, node.challenge.builderTask.mode),
+                  ...(fHist.hasAnyAssistance
+                    ? getVariantHistoryTags(fHist, node.challenge.builderTask.mode).map(
+                        (t) => `Fresh: ${t}`
+                      )
+                    : []),
+                ];
+                const tags = ev
+                  ? getAssistanceTags(ev, node.challenge.builderTask.mode)
+                  : preTags;
+                const provenanceLabel = getProvenanceLabel(entry.provenance);
+                const hasPreAssistance = pHist.hasAnyAssistance || fHist.hasAnyAssistance;
+
                 return (
                   <button
                     key={conceptId}
@@ -349,7 +380,7 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                         className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
                           entry.hasIndependentFullMastery
                             ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                            : ev?.wasAssisted
+                            : ev?.wasAssisted || hasPreAssistance
                               ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
                               : entry.assessedStars >= 1
                                 ? 'bg-sky-500/15 border-sky-400/35 text-sky-200'
@@ -360,9 +391,20 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
                           ? getOutcomeLabel(ev.outcome, ev.assessedStars)
                           : entry.legacyPracticeOnly
                             ? 'Prior Legacy Practice (0/3★)'
-                            : `${entry.assessedStars}/3★ Assessed`}
+                            : entry.assessedStars >= 1
+                              ? `${entry.assessedStars}/3★ Assessed`
+                              : 'In-Progress Item Evidence (Not Yet Submitted)'}
                       </span>
                     </div>
+
+                    {provenanceLabel && (
+                      <div
+                        data-testid="evidence-provenance-label"
+                        className="inline-block px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-600/60 text-[10px] font-semibold text-slate-300"
+                      >
+                        {provenanceLabel}
+                      </div>
+                    )}
 
                     {tags.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">

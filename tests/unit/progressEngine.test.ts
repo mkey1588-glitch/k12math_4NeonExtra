@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   MASTERY_REWARDS,
+  applyBuilderCheckRecorded,
+  applyBuilderHintExposed,
   applyChallengeSubmission,
+  applyMissionHintExposed,
+  applyMissionSubmissionRecorded,
   createDemoShowcaseProgress,
   createEmptyLearnerProgress,
   evaluateAssessedStars,
   getConceptAssessedStars,
+  makeBuilderItemKey,
+  makeMissionItemKey,
   migrateProgressPayload,
   summarizeProgress,
+  summarizeVariantItemHistory,
 } from '../../src/domain/progressEngine';
 import {
   ALL_CONCEPTS,
@@ -657,5 +664,290 @@ describe('Assisted vs. Unaided Evidence, Fresh Alternative Challenges & Replay I
         expect(q.correctIndex).toBeLessThan(q.options.length);
       }
     }
+  });
+});
+
+describe('Pre-Submission Durable Item Evidence, Used-Alternative Classification & Legacy Provenance', () => {
+  it('AC1: builder Hint Crystal persisted before submit survives reload and produces exact 525 / 2★ / +180 Mastery / +15 Practice even from a fresh attemptId claiming clean input', () => {
+    const fresh = createEmptyLearnerProgress();
+
+    // 1. Click Hint Crystal before checking or claiming anything
+    const afterHint = applyBuilderHintExposed(fresh, 'g12-integrals-ftc', 'primary', 1796100000000);
+    expect(afterHint.xp).toBe(0);
+    expect(summarizeProgress(afterHint).totalStars).toBe(0);
+    expect(summarizeProgress(afterHint).totalAttempts).toBe(0);
+    expect(afterHint.unlockedBadges).toEqual([]);
+
+    const bKey = makeBuilderItemKey('learner', 'g12-integrals-ftc', 'primary');
+    expect(afterHint.concepts['g12-integrals-ftc'].itemEvidence?.[bKey]?.hintExposed).toBe(true);
+
+    // 2. Refresh / JSON reload before checking or claiming
+    const reloaded = migrateProgressPayload(JSON.parse(JSON.stringify(afterHint)), 'learner');
+    const primaryHist = summarizeVariantItemHistory(reloaded, 'g12-integrals-ftc', 'primary');
+    const freshHist = summarizeVariantItemHistory(reloaded, 'g12-integrals-ftc', 'fresh');
+    expect(primaryHist.builderHintExposed).toBe(true);
+    expect(primaryHist.hasAnyAssistance).toBe(true);
+    // Distinct fresh alternative remains completely clean!
+    expect(freshHist.hasAnyAssistance).toBe(false);
+
+    // 3. Submit a brand-new attemptId (even if a stale tab passed builderHintUsed: false & score: 675!)
+    const submitted = applyChallengeSubmission(reloaded, 'g12-integrals-ftc', {
+      attemptId: 'post-refresh-new-attempt',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+      independentScore: 675,
+      assistedScore: 0,
+    });
+
+    expect(submitted.evidence.outcome).toBe('assisted_mastery');
+    expect(submitted.evidence.builderHintUsed).toBe(true);
+    expect(submitted.evidence.score).toBe(525);
+    expect(submitted.evidence.independentScore).toBe(450);
+    expect(submitted.evidence.assistedScore).toBe(75);
+    expect(submitted.evidence.assessedStars).toBe(2);
+    expect(submitted.evidence.masteryXpAwarded).toBe(180);
+    expect(submitted.evidence.practiceXpAwarded).toBe(15);
+    expect(submitted.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(submitted.nextState.xp).toBe(195);
+    expect(submitted.nextState.unlockedBadges).not.toContain('perfect-constellation');
+
+    // 4. Clean 27-unit Fresh Alternative Challenge still earns the remaining +120 Mastery XP once
+    const freshUpgrade = applyChallengeSubmission(submitted.nextState, 'g12-integrals-ftc', {
+      attemptId: 'fresh-alt-clean-1',
+      variantKind: 'fresh',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-fresh-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-fresh-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-fresh-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+      independentScore: 675,
+      assistedScore: 0,
+    });
+    expect(freshUpgrade.evidence.outcome).toBe('independent_full_mastery');
+    expect(freshUpgrade.evidence.assessedStars).toBe(3);
+    expect(freshUpgrade.evidence.score).toBe(675);
+    expect(freshUpgrade.evidence.masteryXpAwarded).toBe(120);
+    expect(freshUpgrade.evidence.practiceXpAwarded).toBe(0);
+    expect(freshUpgrade.nextState.masteryXp).toBe(300);
+    expect(freshUpgrade.nextState.xp).toBe(315);
+    expect(freshUpgrade.nextState.unlockedBadges).toContain('perfect-constellation');
+  });
+
+  it('AC2: pre-submission wrong builder check, mission hint, and wrong mission submission survive reload and classify the final submission accurately', () => {
+    const fresh = createEmptyLearnerProgress();
+
+    // Builder wrong check (count: 5) persisted before reload
+    const afterWrongBuilder = applyBuilderCheckRecorded(
+      fresh,
+      'g12-integrals-ftc',
+      'primary',
+      {
+        values: { count: 5 },
+        passed: false,
+        feedbackStatus: 'incorrect',
+        hintExposedBeforeSubmission: false,
+      },
+      1796100001000
+    );
+    const reloadedBuilder = migrateProgressPayload(
+      JSON.parse(JSON.stringify(afterWrongBuilder)),
+      'learner'
+    );
+    const builderSubmit = applyChallengeSubmission(reloadedBuilder, 'g12-integrals-ftc', {
+      attemptId: 'after-wrong-builder-refresh',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+    });
+    expect(builderSubmit.evidence.outcome).toBe('assisted_mastery');
+    expect(builderSubmit.evidence.builderWrongSubmissions).toBe(1);
+    expect(builderSubmit.evidence.builderFirstSubmission?.values).toEqual({ count: 5 });
+    expect(builderSubmit.evidence.score).toBe(525);
+    expect(builderSubmit.evidence.assessedStars).toBe(2);
+    expect(builderSubmit.evidence.masteryXpAwarded).toBe(180);
+
+    // Mission hint persisted before reload
+    const afterMissionHint = applyMissionHintExposed(
+      fresh,
+      'g12-integrals-ftc',
+      'primary',
+      'g12-in-1',
+      1796100002000
+    );
+    const mKey = makeMissionItemKey('learner', 'g12-integrals-ftc', 'primary', 'g12-in-1');
+    expect(afterMissionHint.concepts['g12-integrals-ftc'].itemEvidence?.[mKey]?.hintExposed).toBe(
+      true
+    );
+    const reloadedMission = migrateProgressPayload(
+      JSON.parse(JSON.stringify(afterMissionHint)),
+      'learner'
+    );
+    const missionSubmit = applyChallengeSubmission(reloadedMission, 'g12-integrals-ftc', {
+      attemptId: 'after-mission-hint-refresh',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+    });
+    expect(missionSubmit.evidence.outcome).toBe('assisted_mastery');
+    expect(missionSubmit.evidence.missionHintsUsedCount).toBe(1);
+    expect(missionSubmit.evidence.score).toBe(475);
+    expect(missionSubmit.evidence.independentScore).toBe(425);
+    expect(missionSubmit.evidence.assistedScore).toBe(50);
+    expect(missionSubmit.evidence.assessedStars).toBe(2);
+    expect(missionSubmit.evidence.masteryXpAwarded).toBe(175);
+
+    // Mission wrong first submission persisted before reload prevents clean 3★ on replay
+    const afterMissionWrong = applyMissionSubmissionRecorded(
+      fresh,
+      'g12-integrals-ftc',
+      'primary',
+      'g12-in-1',
+      {
+        optionIndex: 0,
+        correct: false,
+        hintExposedBeforeSubmission: false,
+        recordedAt: 1796100003000,
+      }
+    );
+    const reloadedWrongMission = migrateProgressPayload(
+      JSON.parse(JSON.stringify(afterMissionWrong)),
+      'learner'
+    );
+    const wrongMissionReplay = applyChallengeSubmission(reloadedWrongMission, 'g12-integrals-ftc', {
+      attemptId: 'after-mission-wrong-refresh',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+    });
+    expect(wrongMissionReplay.evidence.outcome).toBe('assisted_mastery');
+    expect(wrongMissionReplay.evidence.missionPreviouslyWrongCount).toBe(1);
+    expect(wrongMissionReplay.evidence.assessedStars).toBe(2);
+    expect(wrongMissionReplay.evidence.score).toBe(475);
+  });
+
+  it('classifies a used Fresh Alternative Challenge strictly by its own durable history and isolates Demo vs. Learner item evidence', () => {
+    const learner = createEmptyLearnerProgress();
+
+    // Assist the fresh alternative itself, reload, and submit
+    const freshAssisted = applyBuilderHintExposed(learner, 'g12-integrals-ftc', 'fresh', 1796100004000);
+    const reloadedFresh = migrateProgressPayload(JSON.parse(JSON.stringify(freshAssisted)), 'learner');
+    expect(summarizeVariantItemHistory(reloadedFresh, 'g12-integrals-ftc', 'fresh').hasAnyAssistance).toBe(
+      true
+    );
+    expect(summarizeVariantItemHistory(reloadedFresh, 'g12-integrals-ftc', 'primary').hasAnyAssistance).toBe(
+      false
+    );
+
+    const freshSubmit = applyChallengeSubmission(reloadedFresh, 'g12-integrals-ftc', {
+      attemptId: 'used-fresh-assisted',
+      variantKind: 'fresh',
+      builderStatus: 'correct',
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-fresh-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-fresh-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-fresh-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 675,
+    });
+    expect(freshSubmit.evidence.outcome).toBe('assisted_mastery');
+    expect(freshSubmit.evidence.assessedStars).toBe(2);
+    expect(freshSubmit.evidence.score).toBe(525);
+    expect(freshSubmit.nextState.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(false);
+
+    // Demo profile hint never contaminates Learner profile
+    const demo = createDemoShowcaseProgress();
+    const demoHinted = applyBuilderHintExposed(demo, 'g12-integrals-ftc', 'primary');
+    expect(summarizeVariantItemHistory(demoHinted, 'g12-integrals-ftc', 'primary').builderHintExposed).toBe(
+      true
+    );
+    expect(summarizeVariantItemHistory(learner, 'g12-integrals-ftc', 'primary').builderHintExposed).toBe(
+      false
+    );
+  });
+
+  it('preserves prior awards on older v2 saves without item ledgers and labels unknown older provenance accurately', () => {
+    const olderV2WithoutLedger = {
+      schemaVersion: 2,
+      profileMode: 'learner',
+      xp: 300,
+      practiceXp: 0,
+      masteryXp: 300,
+      streakDays: 1,
+      explorerMode: true,
+      muted: false,
+      selectedStageFilter: 'all',
+      selectedDomainFilter: 'all',
+      concepts: {
+        'g8-pythagorean-theorem': {
+          completedLenses: ['concrete'],
+          explored3D: false,
+          explored2D: false,
+          stars: 3,
+          assessedStars: 3,
+          bestScore: 675,
+          attempts: 1,
+          assessedAttempts: 1,
+          practiceCompletions: 0,
+          firstMasteryBonusClaimed: true,
+          practiceRewardClaimed: false,
+          highestRewardedStars: 3,
+          highestRewardedScore: 675,
+          lastPlayedAt: 1796050000000,
+        },
+      },
+      unlockedBadges: ['first-spark', 'perfect-constellation'],
+    };
+
+    const migrated = migrateProgressPayload(olderV2WithoutLedger, 'learner');
+    expect(migrated.masteryXp).toBe(300);
+    expect(getConceptAssessedStars(migrated, 'g8-pythagorean-theorem')).toBe(3);
+    expect(migrated.concepts['g8-pythagorean-theorem'].hasIndependentFullMastery).toBe(true);
+    expect(migrated.concepts['g8-pythagorean-theorem'].provenance).toBe(
+      'legacy_v2_without_item_ledger'
+    );
+    expect(migrated.unlockedBadges).toContain('perfect-constellation');
   });
 });
