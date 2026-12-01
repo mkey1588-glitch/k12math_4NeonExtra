@@ -10,10 +10,14 @@ import {
   summarizeProgress,
 } from '../../src/domain/progressEngine';
 import {
+  ALL_CONCEPTS,
+  CONCEPT_BY_ID,
   arePrerequisitesMet,
   getRecommendedNextConcepts,
   isConceptUnlocked,
 } from '../../src/data/curriculumIndex';
+import { resolveChallengeSet } from '../../src/domain/freshChallengeVariant';
+import { evaluateFractionSubmission } from '../../src/domain/fractionBuilder';
 
 describe('P0: Evidence-based Mastery Engine & Profiles', () => {
   it('starts a genuine new learner with zero XP, zero stars, zero attempts, zero badges, and closed prerequisite gates', () => {
@@ -173,7 +177,8 @@ describe('P0: Evidence-based Mastery Engine & Profiles', () => {
     });
     expect(mid.evidence.assessedStars).toBe(1);
     expect(mid.evidence.firstMasteryBonusAwarded).toBe(true);
-    expect(mid.evidence.masteryXpAwarded).toBe(45 + 40 + Math.round(275 * 0.2)); // 45 + 40 + 55 = 140
+    expect(mid.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(mid.evidence.masteryXpAwarded).toBe(30 + 30 + Math.round(275 * 0.2)); // 30 + 30 + 55 = 115
     expect(arePrerequisitesMet('k-joining-separating', mid.nextState)).toBe(true);
 
     // Repeating same intermediate score awards 0 extra mastery XP
@@ -185,10 +190,11 @@ describe('P0: Evidence-based Mastery Engine & Profiles', () => {
       score: 275,
     });
     expect(midRepeat.evidence.firstMasteryBonusAwarded).toBe(false);
+    expect(midRepeat.evidence.independentFullMasteryBonusAwarded).toBe(false);
     expect(midRepeat.evidence.masteryXpAwarded).toBe(0);
-    expect(midRepeat.nextState.masteryXp).toBe(140);
+    expect(midRepeat.nextState.masteryXp).toBe(115);
 
-    // Upgrading from intermediate (275, 1★) to max (675, 3★) pays ONLY incremental delta up to exact 300 cap
+    // Upgrading from intermediate (275, 1★) to max unaided (675, 3★) pays ONLY incremental delta up to exact 300 cap
     const upgrade = applyChallengeSubmission(midRepeat.nextState, 'k-counting-subitizing', {
       attemptId: 'mid-to-max',
       builderStatus: 'correct',
@@ -197,9 +203,11 @@ describe('P0: Evidence-based Mastery Engine & Profiles', () => {
       score: 675,
     });
     expect(upgrade.evidence.assessedStars).toBe(3);
+    expect(upgrade.evidence.outcome).toBe('independent_full_mastery');
     expect(upgrade.evidence.firstMasteryBonusAwarded).toBe(false);
-    expect(upgrade.evidence.masteryXpAwarded).toBe(2 * 40 + Math.round((675 - 275) * 0.2)); // 80 + 80 = 160
-    expect(upgrade.nextState.masteryXp).toBe(MASTERY_REWARDS.MAX_CONCEPT_MASTERY_XP); // 140 + 160 = 300
+    expect(upgrade.evidence.independentFullMasteryBonusAwarded).toBe(true);
+    expect(upgrade.evidence.masteryXpAwarded).toBe(45 + 2 * 30 + Math.round((675 - 275) * 0.2)); // 45 + 60 + 80 = 185
+    expect(upgrade.nextState.masteryXp).toBe(MASTERY_REWARDS.MAX_CONCEPT_MASTERY_XP); // 115 + 185 = 300
   });
 
   it('keeps Demo Showcase tutorial achievements strictly isolated in the demo profile', () => {
@@ -346,5 +354,308 @@ describe('P0: Evidence-based Mastery Engine & Profiles', () => {
     });
     expect(skippedBuilderAllMissions.totalCorrect).toBe(3);
     expect(skippedBuilderAllMissions.assessedStars).toBe(2);
+  });
+});
+
+describe('Assisted vs. Unaided Evidence, Fresh Alternative Challenges & Replay Idempotency', () => {
+  it('AC1 & AC2: hinted builder + 3 unaided missions records assisted practice without Independent Full Mastery; fresh item upgrades cleanly without double bonuses', () => {
+    const fresh = createEmptyLearnerProgress();
+
+    // 1. Exact repro: Hint Crystal revealed F(2) - F(0) = 8 on g12-integrals-ftc, then 3 unaided missions
+    const assistedRun = applyChallengeSubmission(fresh, 'g12-integrals-ftc', {
+      attemptId: 'ftc-assisted-1',
+      variantKind: 'primary',
+      variantLabel: 'Standard Challenge',
+      builderStatus: 'correct',
+      builderHintUsed: true,
+      builderWrongSubmissions: 0,
+      builderFirstSubmission: {
+        values: { count: 8 },
+        passed: true,
+        feedbackStatus: 'correct',
+        hintExposedBeforeSubmission: true,
+      },
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 525,
+      independentScore: 450,
+      assistedScore: 75,
+    });
+
+    expect(assistedRun.evidence.outcome).toBe('assisted_mastery');
+    expect(assistedRun.evidence.wasAssisted).toBe(true);
+    expect(assistedRun.evidence.builderHintUsed).toBe(true);
+    expect(assistedRun.evidence.builderAssisted).toBe(true);
+    expect(assistedRun.evidence.builderIndependent).toBe(false);
+    expect(assistedRun.evidence.assessedStars).toBe(2);
+    expect(assistedRun.evidence.score).toBe(525);
+    expect(assistedRun.evidence.independentScore).toBe(450);
+    expect(assistedRun.evidence.assistedScore).toBe(75);
+    expect(assistedRun.evidence.firstMasteryBonusAwarded).toBe(true);
+    expect(assistedRun.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    // 30 (first-completion) + 60 (2★) + 90 (round(450*0.2)) = 180 Mastery XP; +15 one-time assisted Practice XP
+    expect(assistedRun.evidence.masteryXpAwarded).toBe(180);
+    expect(assistedRun.evidence.practiceXpAwarded).toBe(15);
+    expect(assistedRun.nextState.masteryXp).toBe(180);
+    expect(assistedRun.nextState.practiceXp).toBe(15);
+    expect(assistedRun.nextState.xp).toBe(195);
+    expect(assistedRun.nextState.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(false);
+    expect(assistedRun.nextState.concepts['g12-integrals-ftc'].primaryExposedWithHelp).toBe(true);
+    expect(assistedRun.nextState.unlockedBadges).toContain('first-spark');
+    expect(assistedRun.nextState.unlockedBadges).not.toContain('perfect-constellation');
+    expect(assistedRun.evidence.explanationSummary).toMatch(/Hint Crystal/i);
+    expect(assistedRun.evidence.remainingRequirements).toMatch(/Fresh Alternative Challenge/i);
+
+    // Persists faithfully across reload / JSON serialization
+    const reloaded = migrateProgressPayload(JSON.parse(JSON.stringify(assistedRun.nextState)), 'learner');
+    expect(reloaded.concepts['g12-integrals-ftc'].lastEvidence?.builderHintUsed).toBe(true);
+    expect(reloaded.concepts['g12-integrals-ftc'].lastEvidence?.wasAssisted).toBe(true);
+    expect(reloaded.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(false);
+    expect(reloaded.concepts['g12-integrals-ftc'].primaryExposedWithHelp).toBe(true);
+
+    // 2. Repeating the assisted run awards 0 extra mastery XP and 0 extra practice XP
+    const assistedRepeat = applyChallengeSubmission(reloaded, 'g12-integrals-ftc', {
+      attemptId: 'ftc-assisted-2',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: true,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      score: 525,
+      independentScore: 450,
+      assistedScore: 75,
+    });
+    expect(assistedRepeat.evidence.masteryXpAwarded).toBe(0);
+    expect(assistedRepeat.evidence.practiceXpAwarded).toBe(0);
+    expect(assistedRepeat.evidence.firstMasteryBonusAwarded).toBe(false);
+    expect(assistedRepeat.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(assistedRepeat.nextState.xp).toBe(195);
+
+    // 3. Replaying the already-exposed Standard Challenge without opening hints cannot spoof Independent Full Mastery
+    const exposedPrimaryReplay = applyChallengeSubmission(assistedRepeat.nextState, 'g12-integrals-ftc', {
+      attemptId: 'ftc-primary-replay',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      score: 675,
+      independentScore: 675,
+      assistedScore: 0,
+    });
+    expect(exposedPrimaryReplay.evidence.assessedStars).toBe(2);
+    expect(exposedPrimaryReplay.evidence.outcome).toBe('assisted_mastery');
+    expect(exposedPrimaryReplay.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(exposedPrimaryReplay.evidence.masteryXpAwarded).toBe(0);
+    expect(exposedPrimaryReplay.nextState.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(false);
+
+    // 4. Fresh Alternative Challenge solved cleanly unaided earns Independent Full Mastery (+120 incremental Mastery XP -> exact 300 cap)
+    const freshUnaided = applyChallengeSubmission(exposedPrimaryReplay.nextState, 'g12-integrals-ftc', {
+      attemptId: 'ftc-fresh-clean-1',
+      variantKind: 'fresh',
+      variantLabel: 'Fresh Alternative Challenge',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      builderFirstSubmission: {
+        values: { count: 27 },
+        passed: true,
+        feedbackStatus: 'correct',
+        hintExposedBeforeSubmission: false,
+      },
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      score: 675,
+      independentScore: 675,
+      assistedScore: 0,
+    });
+    expect(freshUnaided.evidence.outcome).toBe('independent_full_mastery');
+    expect(freshUnaided.evidence.assessedStars).toBe(3);
+    expect(freshUnaided.evidence.wasAssisted).toBe(false);
+    expect(freshUnaided.evidence.firstMasteryBonusAwarded).toBe(false);
+    expect(freshUnaided.evidence.independentFullMasteryBonusAwarded).toBe(true);
+    // +45 (independent bonus) + 30 (3rd star) + 45 (round((675-450)*0.2)) = 120 Mastery XP
+    expect(freshUnaided.evidence.masteryXpAwarded).toBe(120);
+    expect(freshUnaided.evidence.practiceXpAwarded).toBe(0);
+    expect(freshUnaided.nextState.masteryXp).toBe(MASTERY_REWARDS.MAX_CONCEPT_MASTERY_XP); // 180 + 120 = 300
+    expect(freshUnaided.nextState.practiceXp).toBe(15);
+    expect(freshUnaided.nextState.xp).toBe(315);
+    expect(freshUnaided.nextState.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(true);
+    expect(freshUnaided.nextState.unlockedBadges).toContain('perfect-constellation');
+
+    // 5. Repeating the fresh unaided 4/4 run never repeats either bonus
+    const freshRepeat = applyChallengeSubmission(freshUnaided.nextState, 'g12-integrals-ftc', {
+      attemptId: 'ftc-fresh-clean-2',
+      variantKind: 'fresh',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      score: 675,
+      independentScore: 675,
+      assistedScore: 0,
+    });
+    expect(freshRepeat.evidence.firstMasteryBonusAwarded).toBe(false);
+    expect(freshRepeat.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(freshRepeat.evidence.masteryXpAwarded).toBe(0);
+    expect(freshRepeat.evidence.practiceXpAwarded).toBe(0);
+    expect(freshRepeat.nextState.masteryXp).toBe(300);
+    expect(freshRepeat.nextState.xp).toBe(315);
+  });
+
+  it('AC1: mission hint and previously corrected builder persist after reload and withhold Independent Full Mastery', () => {
+    const fresh = createEmptyLearnerProgress();
+
+    // Case A: Hint used on 1 mission (clean builder + 2 unaided + 1 hinted mission)
+    const missionHinted = applyChallengeSubmission(fresh, 'g12-integrals-ftc', {
+      attemptId: 'mission-hint-1',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 1,
+      independentMissionCorrectCount: 2,
+      missionEvidence: [
+        { questionId: 'g12-in-1', hintUsed: true, firstOptionIndex: 1, correct: true, independent: false },
+        { questionId: 'g12-in-2', hintUsed: false, firstOptionIndex: 1, correct: true, independent: true },
+        { questionId: 'g12-in-3', hintUsed: false, firstOptionIndex: 2, correct: true, independent: true },
+      ],
+      score: 475,
+      independentScore: 425,
+      assistedScore: 50,
+    });
+    expect(missionHinted.evidence.assessedStars).toBe(2);
+    expect(missionHinted.evidence.outcome).toBe('assisted_mastery');
+    expect(missionHinted.evidence.wasAssisted).toBe(true);
+    expect(missionHinted.evidence.missionHintsUsedCount).toBe(1);
+    expect(missionHinted.evidence.independentFullMasteryBonusAwarded).toBe(false);
+    expect(missionHinted.evidence.masteryXpAwarded).toBe(30 + 60 + Math.round(425 * 0.2)); // 175
+    expect(missionHinted.evidence.practiceXpAwarded).toBe(15);
+
+    const reloadedMission = migrateProgressPayload(
+      JSON.parse(JSON.stringify(missionHinted.nextState)),
+      'learner'
+    );
+    expect(reloadedMission.concepts['g12-integrals-ftc'].lastEvidence?.missionHintsUsedCount).toBe(1);
+    expect(reloadedMission.concepts['g12-integrals-ftc'].lastEvidence?.missionEvidence[0]?.hintUsed).toBe(true);
+    expect(reloadedMission.concepts['g12-integrals-ftc'].hasIndependentFullMastery).toBe(false);
+
+    // Case B: Builder corrected after 2 prior wrong checks (1/6 -> 2/3 -> 4/6), 0 hints
+    const correctedBuilder = applyChallengeSubmission(fresh, 'g4-equivalent-fractions', {
+      attemptId: 'builder-corrected-1',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: false,
+      builderWrongSubmissions: 2,
+      builderFirstSubmission: {
+        values: { num: 1, den: 6 },
+        passed: false,
+        feedbackStatus: 'incorrect_value',
+        hintExposedBeforeSubmission: false,
+      },
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 0,
+      independentMissionCorrectCount: 3,
+      score: 525,
+      independentScore: 450,
+      assistedScore: 75,
+    });
+    expect(correctedBuilder.evidence.assessedStars).toBe(2);
+    expect(correctedBuilder.evidence.outcome).toBe('assisted_mastery');
+    expect(correctedBuilder.evidence.builderAssisted).toBe(true);
+    expect(correctedBuilder.evidence.builderWrongSubmissions).toBe(2);
+    expect(correctedBuilder.evidence.builderFirstSubmission?.values).toEqual({ num: 1, den: 6 });
+    expect(correctedBuilder.evidence.explanationSummary).toMatch(/2 prior corrections/i);
+    expect(correctedBuilder.nextState.unlockedBadges).not.toContain('perfect-constellation');
+
+    const reloadedCorrected = migrateProgressPayload(
+      JSON.parse(JSON.stringify(correctedBuilder.nextState)),
+      'learner'
+    );
+    expect(reloadedCorrected.concepts['g4-equivalent-fractions'].lastEvidence?.builderWrongSubmissions).toBe(2);
+    expect(
+      reloadedCorrected.concepts['g4-equivalent-fractions'].lastEvidence?.builderFirstSubmission?.values
+    ).toEqual({ num: 1, den: 6 });
+  });
+
+  it('all-assisted run (0 independent items) earns 0 mastery stars, 0 mastery XP, practice XP only, and keeps Campaign gates closed', () => {
+    const fresh = createEmptyLearnerProgress();
+    const allAssisted = applyChallengeSubmission(fresh, 'k-counting-subitizing', {
+      attemptId: 'all-assisted-1',
+      variantKind: 'primary',
+      builderStatus: 'correct',
+      builderHintUsed: true,
+      builderWrongSubmissions: 0,
+      missionCorrectCount: 3,
+      missionTotalCount: 3,
+      missionHintsUsedCount: 3,
+      independentMissionCorrectCount: 0,
+      score: 225,
+      independentScore: 0,
+      assistedScore: 225,
+    });
+
+    expect(allAssisted.evidence.outcome).toBe('assisted_practice');
+    expect(allAssisted.evidence.assessedStars).toBe(0);
+    expect(allAssisted.evidence.masteryXpAwarded).toBe(0);
+    expect(allAssisted.evidence.practiceXpAwarded).toBe(MASTERY_REWARDS.ASSISTED_PRACTICE_XP);
+    expect(allAssisted.nextState.masteryXp).toBe(0);
+    expect(allAssisted.nextState.unlockedBadges).toEqual([]);
+    expect(arePrerequisitesMet('k-joining-separating', allAssisted.nextState)).toBe(false);
+  });
+
+  it('generates distinct, valid fresh alternative challenges for every K-12 concept', () => {
+    const calcFresh = resolveChallengeSet(CONCEPT_BY_ID['g12-integrals-ftc'], 'fresh');
+    expect(calcFresh.variantKind).toBe('fresh');
+    expect(calcFresh.builderTask.targets.count).toBe(27);
+    expect(calcFresh.builderTask.targets.count).not.toBe(
+      CONCEPT_BY_ID['g12-integrals-ftc'].challenge.builderTask.targets.count
+    );
+    expect(calcFresh.questions).toHaveLength(3);
+
+    const fracFresh = resolveChallengeSet(CONCEPT_BY_ID['g4-equivalent-fractions'], 'fresh');
+    expect(fracFresh.builderTask.targets).toEqual({ num: 6, den: 8 });
+    const fracEval = evaluateFractionSubmission({
+      num: 6,
+      den: 8,
+      targetNum: fracFresh.builderTask.targets.num,
+      targetDen: fracFresh.builderTask.targets.den,
+      sourceFraction: fracFresh.builderTask.sourceFraction,
+      successNote: fracFresh.builderTask.successNote,
+    });
+    expect(fracEval.passed).toBe(true);
+
+    // Every single concept in the 39-topic K-12 curriculum produces a valid distinct fresh challenge
+    for (const concept of ALL_CONCEPTS) {
+      const freshSet = resolveChallengeSet(concept, 'fresh');
+      expect(freshSet.variantKind).toBe('fresh');
+      expect(freshSet.questions).toHaveLength(concept.challenge.questions.length);
+      expect(freshSet.builderTask.targets).not.toEqual(concept.challenge.builderTask.targets);
+      for (const q of freshSet.questions) {
+        expect(q.correctIndex).toBeGreaterThanOrEqual(0);
+        expect(q.correctIndex).toBeLessThan(q.options.length);
+      }
+    }
   });
 });

@@ -74,6 +74,7 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {items.map((concept) => {
                 const domain = MATH_DOMAINS[concept.domain];
+                const conceptProg = progress.concepts[concept.id];
                 const stars = getConceptAssessedStars(progress, concept.id);
                 const unlocked = isConceptUnlocked(concept.id, progress);
                 const prereqsMet = arePrerequisitesMet(concept.id, progress);
@@ -140,16 +141,23 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                             <Box className="w-3 h-3" aria-hidden="true" /> 3D Lab
                           </span>
                         </div>
-                        <div className="flex items-center gap-0.5" aria-label={`${stars} of 3 assessed stars`}>
-                          {[1, 2, 3].map((s) => (
-                            <Star
-                              key={s}
-                              aria-hidden="true"
-                              className={`w-3.5 h-3.5 ${
-                                s <= stars ? 'text-amber-400 fill-amber-400' : 'text-slate-700'
-                              }`}
-                            />
-                          ))}
+                        <div className="flex items-center gap-1.5">
+                          {conceptProg?.lastEvidence?.wasAssisted && !conceptProg?.hasIndependentFullMastery && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] font-bold text-amber-200">
+                              Assisted
+                            </span>
+                          )}
+                          <div className="flex items-center gap-0.5" aria-label={`${stars} of 3 assessed stars`}>
+                            {[1, 2, 3].map((s) => (
+                              <Star
+                                key={s}
+                                aria-hidden="true"
+                                className={`w-3.5 h-3.5 ${
+                                  s <= stars ? 'text-amber-400 fill-amber-400' : 'text-slate-700'
+                                }`}
+                              />
+                            ))}
+                          </div>
                         </div>
                       </div>
 
@@ -158,8 +166,8 @@ export const CurriculumBrowser: React.FC<CurriculumBrowserProps> = ({
                           {concept.prerequisites.length === 0
                             ? 'Entry Foundation'
                             : prereqsMet
-                              ? `Prerequisites met (${concept.prerequisites.length})`
-                              : `${concept.prerequisites.length} prerequisite${concept.prerequisites.length > 1 ? 's' : ''} closed`}
+                              ? `Assessed prerequisites met (${concept.prerequisites.length})`
+                              : `${concept.prerequisites.length} assessed prerequisite${concept.prerequisites.length > 1 ? 's' : ''} closed`}
                         </span>
                         <span className="font-bold text-amber-300 flex items-center gap-1 group-hover:translate-x-0.5 transition">
                           {unlocked ? (

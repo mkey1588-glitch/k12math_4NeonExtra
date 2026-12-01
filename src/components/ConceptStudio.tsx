@@ -30,6 +30,7 @@ import {
   isConceptUnlocked,
 } from '../data/curriculumIndex';
 import { getConceptAssessedStars } from '../domain/progressEngine';
+import { getAssistanceTags, getOutcomeLabel } from '../domain/evidenceFormat';
 import { soundEngine } from '../audio/soundEngine';
 import { MathFormula } from './MathFormula';
 import { StageCompanion } from './StageCompanion';
@@ -178,6 +179,27 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
               ))}
               <span className="text-xs font-bold text-slate-200 ml-1">{stars}/3 Assessed Stars</span>
             </div>
+            {conceptProg?.lastEvidence && (
+              <div
+                data-testid="studio-evidence-badge"
+                className={`px-3 py-1 rounded-xl text-[11px] font-semibold border max-w-xs text-right ${
+                  conceptProg.hasIndependentFullMastery
+                    ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200'
+                    : conceptProg.lastEvidence.wasAssisted
+                      ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                      : 'bg-slate-900/80 border-white/12 text-slate-300'
+                }`}
+              >
+                {conceptProg.hasIndependentFullMastery
+                  ? 'Independent Full Mastery Verified'
+                  : conceptProg.lastEvidence.wasAssisted
+                    ? `Assisted: ${getAssistanceTags(conceptProg.lastEvidence, concept.challenge.builderTask.mode).join(' · ')}`
+                    : getOutcomeLabel(
+                        conceptProg.lastEvidence.outcome,
+                        conceptProg.lastEvidence.assessedStars
+                      )}
+              </div>
+            )}
             <div className="px-4 py-1.5 rounded-xl bg-slate-950/80 border border-amber-400/20 text-amber-200 text-sm">
               <MathFormula math={concept.formulaSpotlight} />
             </div>
@@ -211,7 +233,13 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
             {
               id: 'challenge' as const,
               label: 'Game Challenge',
-              sub: stars > 0 ? `${stars}★ assessed` : 'Play & prove mastery',
+              sub: conceptProg?.hasIndependentFullMastery
+                ? '3★ independent mastery'
+                : conceptProg?.lastEvidence?.wasAssisted
+                  ? `${stars}★ · assisted recorded`
+                  : stars > 0
+                    ? `${stars}★ assessed`
+                    : 'Play & prove mastery',
               icon: <Gamepad2 className="w-4 h-4" aria-hidden="true" />,
               done: stars >= 1,
             },
@@ -425,6 +453,9 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
       {activeTab === 'challenge' && (
         <GameChallengeArena
           concept={concept}
+          lastEvidence={conceptProg?.lastEvidence}
+          hasIndependentFullMastery={Boolean(conceptProg?.hasIndependentFullMastery)}
+          primaryExposedWithHelp={Boolean(conceptProg?.primaryExposedWithHelp)}
           onSubmitEvidence={(input) => onSubmitChallengeEvidence(concept.id, input)}
         />
       )}

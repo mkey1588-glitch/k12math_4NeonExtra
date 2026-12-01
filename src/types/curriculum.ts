@@ -29,6 +29,8 @@ export type ProfileMode = 'learner' | 'demo';
 
 export type BuilderAttemptStatus = 'not_attempted' | 'skipped' | 'incorrect' | 'correct';
 
+export type ChallengeVariantKind = 'primary' | 'fresh';
+
 export type SpatialLab3DType =
   | 'counting-blocks'
   | 'fraction-sculptor'
@@ -197,30 +199,80 @@ export interface ConceptNode {
   };
 }
 
+export interface BuilderSubmissionSnapshot {
+  values: Record<string, number>;
+  passed: boolean;
+  feedbackStatus: string;
+  hintExposedBeforeSubmission: boolean;
+}
+
+export interface MissionAttemptEvidence {
+  questionId: string;
+  hintUsed: boolean;
+  firstOptionIndex: number | null;
+  correct: boolean;
+  independent: boolean;
+}
+
 export interface ChallengeEvidenceInput {
   attemptId: string;
+  variantKind?: ChallengeVariantKind;
+  variantLabel?: string;
   builderStatus: BuilderAttemptStatus;
+  builderHintUsed?: boolean;
+  builderWrongSubmissions?: number;
+  builderFirstSubmission?: BuilderSubmissionSnapshot | null;
   missionCorrectCount: number;
   missionTotalCount: number;
+  missionHintsUsedCount?: number;
+  independentMissionCorrectCount?: number;
+  missionEvidence?: MissionAttemptEvidence[];
   score: number;
+  independentScore?: number;
+  assistedScore?: number;
   completedAt?: number;
 }
 
-export type ChallengeOutcomeKind = 'no_evidence' | 'practice_only' | 'mastered';
+export type ChallengeOutcomeKind =
+  | 'no_evidence'
+  | 'practice_only'
+  | 'assisted_practice'
+  | 'assisted_mastery'
+  | 'mastered'
+  | 'independent_full_mastery';
 
 export interface ChallengeEvidenceRecord {
   attemptId: string;
+  variantKind: ChallengeVariantKind;
+  variantLabel: string;
   builderStatus: BuilderAttemptStatus;
+  builderHintUsed: boolean;
+  builderWrongSubmissions: number;
+  builderIndependent: boolean;
+  builderAssisted: boolean;
+  builderFirstSubmission: BuilderSubmissionSnapshot | null;
   missionCorrectCount: number;
   missionTotalCount: number;
+  missionHintsUsedCount: number;
+  independentMissionCorrectCount: number;
+  assistedMissionCorrectCount: number;
+  missionEvidence: MissionAttemptEvidence[];
+  independentCorrectCount: number;
+  assistedCorrectCount: number;
   totalCorrect: number;
   totalItems: number;
+  wasAssisted: boolean;
   score: number;
+  independentScore: number;
+  assistedScore: number;
   assessedStars: number;
   outcome: ChallengeOutcomeKind;
   masteryXpAwarded: number;
   practiceXpAwarded: number;
   firstMasteryBonusAwarded: boolean;
+  independentFullMasteryBonusAwarded: boolean;
+  explanationSummary: string;
+  remainingRequirements: string;
   completedAt: number;
 }
 
@@ -231,15 +283,24 @@ export interface ConceptProgress {
   /** Verified assessed mastery stars (0..3). Never populated without mathematical evidence. */
   stars: number;
   assessedStars: number;
+  /** True only once the learner earns clean 3/3 unaided Independent Full Mastery. */
+  hasIndependentFullMastery: boolean;
   bestScore: number;
+  bestIndependentScore: number;
   /** Total completed challenge submissions (including zero-evidence and practice runs). */
   attempts: number;
   /** Runs that met assessed mastery threshold (assessedStars >= 1). */
   assessedAttempts: number;
   /** Runs completed without earning mastery (score === 0 or below mastery threshold). */
   practiceCompletions: number;
+  /** Count of runs involving hint exposure or prior builder corrections. */
+  assistedAttempts: number;
+  /** True once the Standard (primary) challenge items were exposed via hints or builder corrections. */
+  primaryExposedWithHelp?: boolean;
   firstMasteryBonusClaimed: boolean;
+  independentFullMasteryBonusClaimed: boolean;
   practiceRewardClaimed: boolean;
+  assistedPracticeRewardClaimed: boolean;
   highestRewardedStars: number;
   highestRewardedScore: number;
   /** Set when migrated from a legacy v1 record lacking verifiable mastery evidence. */

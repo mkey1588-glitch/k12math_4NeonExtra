@@ -12,7 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { ConceptNode, GameProgressState, ProfileMode } from '../types/curriculum';
-import { ALL_CONCEPTS, getRecommendedNextConcepts } from '../data/curriculumIndex';
+import { ALL_CONCEPTS, CONCEPT_BY_ID, getRecommendedNextConcepts } from '../data/curriculumIndex';
 import {
   COGNITIVE_STAGES,
   DOMAIN_ORDER,
@@ -21,6 +21,7 @@ import {
   getRankForXp,
 } from '../data/stagesAndDomains';
 import { getConceptAssessedStars } from '../domain/progressEngine';
+import { getAssistanceTags, getOutcomeLabel } from '../domain/evidenceFormat';
 import { StageCompanion } from './StageCompanion';
 import { soundEngine } from '../audio/soundEngine';
 
@@ -39,7 +40,11 @@ const BADGE_CATALOG = [
   { id: 'multi-lens-thinker', title: 'Multi-Lens Thinker', desc: 'Reviewed Concrete, Visual & Formal lenses on a topic' },
   { id: 'spatial-sculptor', title: '3D Spatial Sculptor', desc: 'Manipulated an interactive Three.js 3D Math Lab' },
   { id: 'motion-watcher', title: 'Motion Visualist', desc: 'Interacted with a 2D Motion Studio visualization' },
-  { id: 'perfect-constellation', title: '3-Star Mastery', desc: 'Aced a Concept Arena with 3/3 Assessed Stars' },
+  {
+    id: 'perfect-constellation',
+    title: '3-Star Independent Mastery',
+    desc: 'Earned 3/3 Assessed Stars independently with zero hints or builder corrections',
+  },
   { id: 'k12-voyager', title: 'K–12 Voyager', desc: 'Mastered 5 or more concepts with verified stars' },
   { id: 'grand-architect', title: 'Grand Lumina Architect', desc: 'Mastered 12+ concepts across domains' },
 ];
@@ -95,8 +100,8 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
             {rank.icon} {rank.title}
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Assessed mastery stars require verified mathematical evidence across all{' '}
-            <strong>39 K–12 topics</strong>. Exploration and incomplete attempts are tracked separately as practice.
+            Assessed mastery stars require verified independent mathematical evidence across all{' '}
+            <strong>39 K–12 topics</strong>. Assisted practice, exploration, and incomplete attempts are tracked separately.
           </p>
 
           {/* XP Progress & Practice vs Mastery Split */}
@@ -301,6 +306,102 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
         </div>
       </div>
 
+      {/* Recent Assessment Evidence Log (Persists Assisted Hints, Builder Corrections & Independent Mastery) */}
+      {(() => {
+        const evidenceEntries = Object.entries(progress.concepts)
+          .filter(([id, c]) => Boolean(CONCEPT_BY_ID[id]) && (Boolean(c.lastEvidence) || c.legacyPracticeOnly))
+          .sort(([, a], [, b]) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0));
+
+        if (evidenceEntries.length === 0) return null;
+
+        return (
+          <div data-testid="dashboard-recent-evidence" className="glass-panel rounded-3xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-sky-300">
+                ✦ Recorded Assessment &amp; Practice Evidence
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Campaign gates require ≥ 1★ Assessed Mastery; 3★ Seal requires Independent Full Mastery
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {evidenceEntries.map(([conceptId, entry]) => {
+                const node = CONCEPT_BY_ID[conceptId];
+                if (!node) return null;
+                const ev = entry.lastEvidence;
+                const tags = ev ? getAssistanceTags(ev, node.challenge.builderTask.mode) : [];
+                return (
+                  <button
+                    key={conceptId}
+                    type="button"
+                    data-evidence-concept={conceptId}
+                    onClick={() => {
+                      soundEngine.playPortalOpen();
+                      onSelectConcept(node);
+                    }}
+                    className="rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-white/10 hover:border-sky-400/40 p-4 text-left space-y-2 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-300"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-white">
+                        G{node.grade}: {node.title}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                          entry.hasIndependentFullMastery
+                            ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                            : ev?.wasAssisted
+                              ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                              : entry.assessedStars >= 1
+                                ? 'bg-sky-500/15 border-sky-400/35 text-sky-200'
+                                : 'bg-slate-800 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {ev
+                          ? getOutcomeLabel(ev.outcome, ev.assessedStars)
+                          : entry.legacyPracticeOnly
+                            ? 'Prior Legacy Practice (0/3★)'
+                            : `${entry.assessedStars}/3★ Assessed`}
+                      </span>
+                    </div>
+
+                    {tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-md bg-white/6 border border-white/10 text-[11px] text-amber-200 font-semibold"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {ev && (
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {ev.explanationSummary}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1 border-t border-white/8">
+                      <span>
+                        Best: {entry.assessedStars}/3★ · Score {entry.bestScore} ({entry.attempts}{' '}
+                        attempt{entry.attempts === 1 ? '' : 's'})
+                      </span>
+                      <span className="text-amber-300 font-semibold">
+                        {entry.hasIndependentFullMastery
+                          ? 'Independent 3★ Verified ✓'
+                          : 'Open Studio / Fresh Item →'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Achievement Constellations */}
       <div className="glass-panel rounded-3xl p-5 space-y-4">
         <div className="text-sm font-bold text-amber-300">✦ Lumina Achievement Seals</div>
@@ -310,6 +411,8 @@ export const MasteryDashboard: React.FC<MasteryDashboardProps> = ({
             return (
               <div
                 key={b.id}
+                data-badge-id={b.id}
+                data-badge-unlocked={String(unlocked)}
                 className={`rounded-2xl p-4 border transition ${
                   unlocked
                     ? 'bg-amber-400/12 border-amber-400/40'

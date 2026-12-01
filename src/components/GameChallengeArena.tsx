@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Trophy,
   Sparkles,
@@ -11,13 +11,18 @@ import {
   RotateCcw,
   AlertTriangle,
   ShieldCheck,
+  RefreshCw,
+  Info,
 } from 'lucide-react';
 import type {
   BuilderAttemptStatus,
+  BuilderSubmissionSnapshot,
   ChallengeEvidenceInput,
   ChallengeEvidenceRecord,
+  ChallengeVariantKind,
   ConceptNode,
   InteractiveQuestion,
+  MissionAttemptEvidence,
 } from '../types/curriculum';
 import { COGNITIVE_STAGES } from '../data/stagesAndDomains';
 import { soundEngine } from '../audio/soundEngine';
@@ -29,9 +34,18 @@ import {
   type FractionEvaluationStatus,
 } from '../domain/fractionBuilder';
 import { MASTERY_REWARDS, evaluateAssessedStars } from '../domain/progressEngine';
+import { resolveChallengeSet } from '../domain/freshChallengeVariant';
+import {
+  getAssistanceTags,
+  getBuilderEvidenceLabel,
+  getOutcomeLabel,
+} from '../domain/evidenceFormat';
 
 interface GameChallengeArenaProps {
   concept: ConceptNode;
+  lastEvidence?: ChallengeEvidenceRecord;
+  hasIndependentFullMastery?: boolean;
+  primaryExposedWithHelp?: boolean;
   onSubmitEvidence: (input: ChallengeEvidenceInput) => ChallengeEvidenceRecord;
 }
 
@@ -41,9 +55,17 @@ function makeAttemptId(conceptId: string): string {
 
 export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
   concept,
+  lastEvidence,
+  hasIndependentFullMastery = false,
+  primaryExposedWithHelp = false,
   onSubmitEvidence,
 }) => {
-  const { builderTask, questions } = concept.challenge;
+  const [variantKind, setVariantKind] = useState<ChallengeVariantKind>('primary');
+  const challengeSet = useMemo(
+    () => resolveChallengeSet(concept, variantKind),
+    [concept, variantKind]
+  );
+  const { builderTask, questions, variantLabel } = challengeSet;
   const stageMeta = COGNITIVE_STAGES[concept.stage];
 
   const [attemptId, setAttemptId] = useState<string>(() => makeAttemptId(concept.id));
@@ -57,46 +79,104 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     useState<FractionEvaluationStatus | null>(null);
   const [showHint, setShowHint] = useState(false);
 
-  // Mission round state
+  // Builder assistance & first-submission evidence
+  const [builderHintUsed, setBuilderHintUsed] = useState(false);
+  const [builderWrongSubmissions, setBuilderWrongSubmissions] = useState(0);
+  const [builderFirstSubmission, setBuilderFirstSubmission] =
+    useState<BuilderSubmissionSnapshot | null>(null);
+
+  // Mission round state & assistance evidence
   const [qIndex, setQIndex] = useState(0);
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [answeredCorrect, setAnsweredCorrect] = useState<boolean | null>(null);
+  const [currentMissionHintUsed, setCurrentMissionHintUsed] = useState(false);
+  const [missionHintsUsedCount, setMissionHintsUsedCount] = useState(0);
+  const [independentMissionCorrectCount, setIndependentMissionCorrectCount] = useState(0);
+  const [missionEvidence, setMissionEvidence] = useState<MissionAttemptEvidence[]>([]);
+
   const [score, setScore] = useState(0);
+  const [independentScore, setIndependentScore] = useState(0);
+  const [assistedScore, setAssistedScore] = useState(0);
   const [streak, setStreak] = useState(0);
   const [missionCorrectCount, setMissionCorrectCount] = useState(0);
   const [submittedRecord, setSubmittedRecord] = useState<ChallengeEvidenceRecord | null>(null);
 
   const submittedAttemptRef = useRef<string | null>(null);
 
-  const resetArena = (nextConceptId = concept.id, nextInitial = concept.challenge.builderTask.initial) => {
-    const newId = makeAttemptId(nextConceptId);
+  const resetArena = (
+    nextConcept: ConceptNode = concept,
+    nextVariant: ChallengeVariantKind = variantKind
+  ) => {
+    const nextSet = resolveChallengeSet(nextConcept, nextVariant);
+    const newId = makeAttemptId(nextConcept.id);
     submittedAttemptRef.current = null;
+    setVariantKind(nextVariant);
     setAttemptId(newId);
     setPhase('builder');
-    setBuilderState({ ...(nextInitial ?? {}) });
+    setBuilderState({ ...(nextSet.builderTask.initial ?? {}) });
     setBuilderStatus('not_attempted');
     setBuilderFeedback(null);
     setFractionFeedbackKind(null);
     setShowHint(false);
+    setBuilderHintUsed(false);
+    setBuilderWrongSubmissions(0);
+    setBuilderFirstSubmission(null);
     setQIndex(0);
     setSelectedOpt(null);
     setAnsweredCorrect(null);
+    setCurrentMissionHintUsed(false);
+    setMissionHintsUsedCount(0);
+    setIndependentMissionCorrectCount(0);
+    setMissionEvidence([]);
     setScore(0);
+    setIndependentScore(0);
+    setAssistedScore(0);
     setStreak(0);
     setMissionCorrectCount(0);
     setSubmittedRecord(null);
   };
 
   useEffect(() => {
-    resetArena(concept.id, concept.challenge.builderTask.initial);
+    resetArena(concept, 'primary');
   }, [concept.id]);
 
   const builderSolved = builderStatus === 'correct';
+  const builderWasAssistedInAttempt = builderHintUsed || builderWrongSubmissions > 0;
 
   const checkBuilder = () => {
     if (builderSolved) return;
     const mode = builderTask.mode;
     const t = builderTask.targets;
+
+    const recordFirstBuilderSubmission = (
+      values: Record<string, number>,
+      passed: boolean,
+      feedbackStatus: string
+    ) => {
+      if (builderFirstSubmission === null) {
+        setBuilderFirstSubmission({
+          values,
+          passed,
+          feedbackStatus,
+          hintExposedBeforeSubmission: builderHintUsed,
+        });
+      }
+    };
+
+    const awardBuilderPass = () => {
+      const assistedBuilder = builderHintUsed || builderWrongSubmissions > 0;
+      soundEngine.playSuccess(assistedBuilder ? 1 : 2);
+      setBuilderStatus('correct');
+      if (assistedBuilder) {
+        setAssistedScore((s) => s + MASTERY_REWARDS.ASSISTED_BUILDER_SCORE);
+        setScore((s) => s + MASTERY_REWARDS.ASSISTED_BUILDER_SCORE);
+        setStreak(0);
+      } else {
+        setIndependentScore((s) => s + MASTERY_REWARDS.BUILDER_SCORE);
+        setScore((s) => s + MASTERY_REWARDS.BUILDER_SCORE);
+        setStreak(1);
+      }
+    };
 
     // Dedicated mathematically rigorous evaluator for fractions
     if (mode === 'fraction') {
@@ -110,52 +190,61 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         sourceFraction: builderTask.sourceFraction,
         successNote: builderTask.successNote,
       });
+      recordFirstBuilderSubmission({ num, den }, res.passed, res.status);
       setFractionFeedbackKind(res.status);
       setBuilderFeedback(res.message);
       if (res.passed) {
-        soundEngine.playSuccess(2);
-        setBuilderStatus('correct');
-        setScore((s) => s + MASTERY_REWARDS.BUILDER_SCORE);
-        setStreak(1);
+        awardBuilderPass();
       } else {
         soundEngine.playGentleNudge();
+        setBuilderWrongSubmissions((c) => c + 1);
         setBuilderStatus('incorrect');
       }
       return;
     }
 
     let pass = false;
+    let snapshot: Record<string, number> = { ...builderState };
     if (mode === 'ten-frame' || mode === 'count') {
-      pass = Math.round(builderState.count ?? 0) === t.count;
+      const count = Math.round(builderState.count ?? 0);
+      snapshot = { count };
+      pass = count === t.count;
     } else if (mode === 'array') {
-      const r = Math.round(builderState.rows ?? 1);
-      const c = Math.round(builderState.cols ?? 1);
-      pass = (r === t.rows && c === t.cols) || (r === t.cols && c === t.rows);
+      const rows = Math.round(builderState.rows ?? 1);
+      const cols = Math.round(builderState.cols ?? 1);
+      snapshot = { rows, cols };
+      pass = (rows === t.rows && cols === t.cols) || (rows === t.cols && cols === t.rows);
     } else if (mode === 'balance') {
-      pass = Math.abs((builderState.x ?? 0) - t.x) < 0.05;
+      const x = builderState.x ?? 0;
+      snapshot = { x };
+      pass = Math.abs(x - t.x) < 0.05;
     } else if (mode === 'line-match' || mode === 'derivative-match') {
-      pass =
-        Math.abs((builderState.m ?? 0) - t.m) < 0.05 &&
-        Math.abs((builderState.b ?? 0) - t.b) < 0.05;
+      const m = builderState.m ?? 0;
+      const b = builderState.b ?? 0;
+      snapshot = { m, b };
+      pass = Math.abs(m - t.m) < 0.05 && Math.abs(b - t.b) < 0.05;
     } else if (mode === 'parabola-match') {
+      const a = builderState.a ?? 1;
+      const h = builderState.h ?? 0;
+      const k = builderState.k ?? 0;
+      snapshot = { a, h, k };
       pass =
-        Math.abs((builderState.a ?? 1) - t.a) < 0.05 &&
-        Math.abs((builderState.h ?? 0) - t.h) < 0.05 &&
-        Math.abs((builderState.k ?? 0) - t.k) < 0.05;
+        Math.abs(a - t.a) < 0.05 && Math.abs(h - t.h) < 0.05 && Math.abs(k - t.k) < 0.05;
     } else if (mode === 'wave-match') {
-      pass =
-        Math.abs((builderState.amp ?? 1) - t.amp) < 0.05 &&
-        Math.abs((builderState.freq ?? 1) - t.freq) < 0.05;
+      const amp = builderState.amp ?? 1;
+      const freq = builderState.freq ?? 1;
+      snapshot = { amp, freq };
+      pass = Math.abs(amp - t.amp) < 0.05 && Math.abs(freq - t.freq) < 0.05;
     }
 
+    recordFirstBuilderSubmission(snapshot, pass, pass ? 'correct' : 'incorrect');
+
     if (pass) {
-      soundEngine.playSuccess(2);
-      setBuilderStatus('correct');
       setBuilderFeedback(builderTask.successNote);
-      setScore((s) => s + MASTERY_REWARDS.BUILDER_SCORE);
-      setStreak(1);
+      awardBuilderPass();
     } else {
       soundEngine.playGentleNudge();
+      setBuilderWrongSubmissions((c) => c + 1);
       setBuilderStatus('incorrect');
       setBuilderFeedback(
         'Not quite a match yet. Adjust the controls to meet the exact target or open the Hint Crystal.'
@@ -169,6 +258,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     setBuilderFeedback(null);
     setFractionFeedbackKind(null);
     setShowHint(false);
+    setCurrentMissionHintUsed(false);
     setPhase('questions');
   };
 
@@ -177,15 +267,41 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     const q = questions[qIndex];
     setSelectedOpt(idx);
     const isRight = idx === q.correctIndex;
+    const hintUsed = currentMissionHintUsed;
+    const isIndependent = isRight && !hintUsed;
+
     setAnsweredCorrect(isRight);
-    if (isRight) {
+    if (hintUsed) {
+      setMissionHintsUsedCount((c) => c + 1);
+    }
+    setMissionEvidence((prev) => [
+      ...prev,
+      {
+        questionId: q.id,
+        hintUsed,
+        firstOptionIndex: idx,
+        correct: isRight,
+        independent: isIndependent,
+      },
+    ]);
+
+    if (isIndependent) {
       const nextStreak = streak + 1;
+      const pts =
+        MASTERY_REWARDS.MISSION_BASE_SCORE + nextStreak * MASTERY_REWARDS.STREAK_BONUS_STEP;
       setStreak(nextStreak);
       setMissionCorrectCount((c) => c + 1);
-      setScore(
-        (s) => s + MASTERY_REWARDS.MISSION_BASE_SCORE + nextStreak * MASTERY_REWARDS.STREAK_BONUS_STEP
-      );
+      setIndependentMissionCorrectCount((c) => c + 1);
+      setIndependentScore((s) => s + pts);
+      setScore((s) => s + pts);
       soundEngine.playSuccess(nextStreak);
+    } else if (isRight) {
+      // Hinted mission answer earns assisted practice score only and breaks independent streak
+      setStreak(0);
+      setMissionCorrectCount((c) => c + 1);
+      setAssistedScore((s) => s + MASTERY_REWARDS.ASSISTED_MISSION_SCORE);
+      setScore((s) => s + MASTERY_REWARDS.ASSISTED_MISSION_SCORE);
+      soundEngine.playSuccess(1);
     } else {
       setStreak(0);
       soundEngine.playGentleNudge();
@@ -199,18 +315,29 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
       setSelectedOpt(null);
       setAnsweredCorrect(null);
       setShowHint(false);
+      setCurrentMissionHintUsed(false);
     } else {
       if (submittedAttemptRef.current !== attemptId) {
         submittedAttemptRef.current = attemptId;
         const record = onSubmitEvidence({
           attemptId,
+          variantKind,
+          variantLabel,
           builderStatus,
+          builderHintUsed,
+          builderWrongSubmissions,
+          builderFirstSubmission,
           missionCorrectCount,
           missionTotalCount: questions.length,
+          missionHintsUsedCount,
+          independentMissionCorrectCount,
+          missionEvidence,
           score,
+          independentScore,
+          assistedScore,
         });
         setSubmittedRecord(record);
-        if (record.assessedStars >= 1) {
+        if (record.outcome === 'independent_full_mastery' || record.assessedStars >= 1) {
           soundEngine.playFanfare();
         } else {
           soundEngine.playGentleNudge();
@@ -657,68 +784,105 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
     return null;
   };
 
-  // CHALLENGE RESULT SCREEN (Clearly separates Completion, Practice Rewards & Assessed Mastery!)
+  // CHALLENGE RESULT SCREEN (Clearly distinguishes Assisted Practice vs Independent Full Mastery!)
   if (phase === 'result' && submittedRecord) {
     const rec = submittedRecord;
-    const isMastered = rec.outcome === 'mastered';
-    const isPracticeOnly = rec.outcome === 'practice_only';
-    const builderLabel =
-      rec.builderStatus === 'correct'
-        ? 'Solved (+150)'
-        : rec.builderStatus === 'skipped'
-          ? 'Skipped (0)'
-          : 'Not Solved (0)';
+    const isIndependentFull = rec.outcome === 'independent_full_mastery';
+    const isAssisted = rec.wasAssisted;
+    const hasStars = rec.assessedStars >= 1;
+    const builderLabel = getBuilderEvidenceLabel(rec, builderTask.mode);
+    const assistanceTags = getAssistanceTags(rec, builderTask.mode);
+
+    const headline = isIndependentFull
+      ? 'Independent Full Mastery Achieved!'
+      : rec.outcome === 'assisted_mastery'
+        ? 'Assisted Practice & Partial Mastery Recorded'
+        : rec.outcome === 'assisted_practice'
+          ? 'Assisted Practice Recorded — No Mastery Stars Yet'
+          : rec.outcome === 'mastered'
+            ? 'Assessed Mastery Earned!'
+            : rec.outcome === 'practice_only'
+              ? 'Practice Attempt Recorded — More Evidence Needed'
+              : 'Attempt Complete — No Mastery Awarded';
 
     return (
       <section
         aria-label="Challenge result summary"
         data-testid="challenge-result-panel"
+        data-outcome={rec.outcome}
         className={`glass-card rounded-3xl p-6 sm:p-8 text-center space-y-5 max-w-2xl mx-auto border ${
-          isMastered ? 'border-amber-400/35' : 'border-slate-500/35'
+          isIndependentFull
+            ? 'border-emerald-400/45'
+            : hasStars
+              ? 'border-amber-400/35'
+              : 'border-slate-500/35'
         }`}
       >
         <div
           className={`inline-flex items-center justify-center w-18 h-18 rounded-3xl border mx-auto shadow-lg ${
-            isMastered
-              ? 'bg-amber-400/15 border-amber-400/40 shadow-amber-500/20'
-              : 'bg-slate-800/80 border-slate-500/40'
+            isIndependentFull
+              ? 'bg-emerald-400/15 border-emerald-400/45 shadow-emerald-500/20'
+              : hasStars
+                ? 'bg-amber-400/15 border-amber-400/40 shadow-amber-500/20'
+                : 'bg-slate-800/80 border-slate-500/40'
           }`}
         >
-          {isMastered ? (
+          {isIndependentFull ? (
+            <Trophy className="w-9 h-9 text-emerald-300" aria-hidden="true" />
+          ) : hasStars ? (
             <Trophy className="w-9 h-9 text-amber-300" aria-hidden="true" />
           ) : (
             <AlertTriangle className="w-9 h-9 text-slate-300" aria-hidden="true" />
           )}
         </div>
 
-        <div>
-          <h3 className="text-2xl font-bold text-white">
-            {rec.assessedStars === 3
-              ? 'Full Assessed Mastery Achieved!'
-              : isMastered
-                ? 'Assessed Mastery Earned!'
-                : isPracticeOnly
-                  ? 'Practice Attempt Recorded — More Evidence Needed'
-                  : 'Attempt Complete — No Mastery Awarded'}
-          </h3>
-          <p className="text-sm text-slate-300 mt-1.5">
-            {isMastered ? (
-              <>
-                You demonstrated verified mastery on <strong className="text-amber-200">{concept.title}</strong> with{' '}
-                <strong>{rec.totalCorrect}/{rec.totalItems}</strong> correct responses.
-              </>
-            ) : isPracticeOnly ? (
-              <>
-                You got <strong>{rec.totalCorrect}/{rec.totalItems}</strong> right on{' '}
-                <strong className="text-sky-200">{concept.title}</strong>. Earn at least 2/{rec.totalItems} to unlock assessed mastery stars.
-              </>
-            ) : (
-              <>
-                No correct mathematical evidence was recorded (0/{rec.totalItems}). Zero mastery stars and zero mastery XP were awarded.
-              </>
-            )}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <span
+              data-testid="result-outcome-badge"
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                isIndependentFull
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                  : isAssisted
+                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                    : hasStars
+                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                      : 'bg-slate-800 border-slate-600 text-slate-300'
+              }`}
+            >
+              {getOutcomeLabel(rec.outcome, rec.assessedStars)}
+            </span>
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/8 border border-white/10 text-slate-300">
+              {rec.variantLabel}
+            </span>
+          </div>
+
+          <h3 className="text-2xl font-bold text-white">{headline}</h3>
+          <p data-testid="result-explanation" className="text-sm text-slate-200 leading-relaxed">
+            {rec.explanationSummary}
           </p>
         </div>
+
+        {/* Recorded Evidence Tags (Hint Crystal, Builder Corrections, Mission Hints) */}
+        {assistanceTags.length > 0 && (
+          <div
+            data-testid="result-assistance-tags"
+            className="flex flex-wrap items-center justify-center gap-1.5"
+          >
+            {assistanceTags.map((tag) => (
+              <span
+                key={tag}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                  isIndependentFull
+                    ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200'
+                    : 'bg-amber-500/12 border-amber-400/30 text-amber-200'
+                }`}
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Visual Star Row */}
         <div
@@ -738,11 +902,11 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           ))}
         </div>
 
-        {/* Structured Outcome Breakdown: Completion vs Practice vs Assessed Mastery */}
+        {/* Structured Outcome Breakdown: Builder vs Missions vs Score vs Assessed Stars */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-left">
           <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3">
             <div className="text-[10px] uppercase tracking-wider text-slate-400">Builder</div>
-            <div data-testid="result-builder-status" className="text-sm font-bold text-white mt-0.5">
+            <div data-testid="result-builder-status" className="text-xs font-bold text-white mt-0.5 leading-snug">
               {builderLabel}
             </div>
           </div>
@@ -751,11 +915,18 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
             <div data-testid="result-mission-count" className="text-sm font-bold text-sky-200 mt-0.5">
               {rec.missionCorrectCount} / {rec.missionTotalCount} Correct
             </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {rec.independentMissionCorrectCount} unaided
+              {rec.missionHintsUsedCount > 0 ? ` · ${rec.missionHintsUsedCount} hinted` : ''}
+            </div>
           </div>
           <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3">
             <div className="text-[10px] uppercase tracking-wider text-slate-400">Arena Score</div>
             <div data-testid="result-score" className="text-lg font-extrabold text-amber-300 font-mono-math">
               {rec.score}
+            </div>
+            <div data-testid="result-score-breakdown" className="text-[10px] text-slate-400 font-mono-math">
+              {rec.independentScore} ind{rec.assistedScore > 0 ? ` · ${rec.assistedScore} asst` : ''}
             </div>
           </div>
           <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3">
@@ -783,34 +954,91 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           </div>
         </div>
 
-        {isMastered && !rec.firstMasteryBonusAwarded && (
-          <p className="text-xs text-slate-400">
-            First-mastery bonus already claimed on an earlier run. Only new star tiers or higher scores earn additional mastery XP.
-          </p>
-        )}
-
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playTick();
-            resetArena();
-          }}
-          className="px-6 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+        {/* Independent Full-Mastery Qualification & Next-Step Guidance */}
+        <div
+          data-testid="result-remaining"
+          className={`rounded-2xl p-3.5 text-left text-xs border space-y-1 ${
+            isIndependentFull || hasIndependentFullMastery
+              ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-100'
+              : 'bg-slate-950/80 border-amber-400/25 text-slate-200'
+          }`}
         >
-          <RotateCcw className="w-4 h-4" aria-hidden="true" />
-          {rec.assessedStars === 3 ? 'Replay Challenge' : 'Try Again for Higher Mastery'}
-        </button>
+          <div
+            data-testid="result-independent-status"
+            className="font-bold flex items-center gap-1.5 text-white"
+          >
+            <Info className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+            {rec.independentFullMasteryBonusAwarded
+              ? `Independent Full-Mastery Bonus Earned (+${MASTERY_REWARDS.INDEPENDENT_FULL_MASTERY_BONUS_XP} XP)`
+              : isIndependentFull || hasIndependentFullMastery
+                ? 'Independent Full Mastery Already Verified (One-Time Bonuses Claimed)'
+                : 'What Qualifies for Remaining Independent Mastery Evidence'}
+          </div>
+          <p className="leading-relaxed text-slate-300">
+            {hasIndependentFullMastery && !isIndependentFull
+              ? 'Your verified Independent Full Mastery (3/3★) on this topic remains saved. Repeated or assisted runs never double-award bonuses.'
+              : rec.remainingRequirements}
+          </p>
+          {hasStars && !rec.firstMasteryBonusAwarded && !rec.independentFullMasteryBonusAwarded && (
+            <p className="text-[11px] text-slate-400 pt-0.5">
+              First-completion and independent mastery bonuses are one-time awards and never repeat on replayed results.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          {!isIndependentFull && !hasIndependentFullMastery && (
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playPortalOpen();
+                resetArena(concept, 'fresh');
+              }}
+              className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950 text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/20 hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
+            >
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              Try Fresh Alternative Challenge
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playTick();
+              resetArena(concept, variantKind);
+            }}
+            className="px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+          >
+            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            {isIndependentFull || hasIndependentFullMastery
+              ? 'Replay Challenge'
+              : variantKind === 'fresh'
+                ? 'Retry Fresh Challenge'
+                : 'Replay Standard Challenge'}
+          </button>
+        </div>
       </section>
     );
   }
 
   const currentQ = questions[qIndex];
+  const priorStandardItemAssisted =
+    variantKind === 'primary' && primaryExposedWithHelp && !hasIndependentFullMastery;
   const projectedEval = evaluateAssessedStars({
     builderStatus,
+    builderHintUsed,
+    builderWrongSubmissions,
     missionCorrectCount,
     missionTotalCount: questions.length,
+    missionHintsUsedCount,
+    independentMissionCorrectCount,
     score,
+    priorStandardItemAssisted,
   });
+
+  const persistedTags = lastEvidence
+    ? getAssistanceTags(lastEvidence, concept.challenge.builderTask.mode)
+    : [];
 
   return (
     <div className="space-y-4">
@@ -819,8 +1047,20 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         <div className="flex items-center gap-3">
           <StageCompanion stage={concept.stage} size="sm" />
           <div>
-            <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-              {concept.challenge.arenaTitle}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                {concept.challenge.arenaTitle}
+              </span>
+              <span
+                data-testid="challenge-variant-badge"
+                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                  variantKind === 'fresh'
+                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                    : 'bg-white/8 border-white/15 text-slate-300'
+                }`}
+              >
+                {variantLabel}
+              </span>
             </div>
             <div className="text-xs text-slate-300">{concept.challenge.missionBrief}</div>
           </div>
@@ -839,12 +1079,119 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
         </div>
       </div>
 
+      {/* Persisted Assessment Evidence Banner (Survives navigation & page reload!) */}
+      {lastEvidence && (
+        <div
+          data-testid="persisted-evidence-summary"
+          className={`rounded-2xl p-4 border text-xs space-y-2 ${
+            hasIndependentFullMastery
+              ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-100'
+              : lastEvidence.wasAssisted
+                ? 'bg-amber-500/10 border-amber-400/35 text-amber-100'
+                : 'bg-slate-900/80 border-white/12 text-slate-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-white">
+                Last Recorded Attempt ({lastEvidence.variantLabel}):
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-slate-950/75 border border-white/15 font-bold">
+                {getOutcomeLabel(lastEvidence.outcome, lastEvidence.assessedStars)}
+              </span>
+              <span className="font-mono-math text-slate-300">
+                Score {lastEvidence.score} ({lastEvidence.independentScore} ind
+                {lastEvidence.assistedScore > 0 ? ` · ${lastEvidence.assistedScore} asst` : ''})
+              </span>
+            </div>
+
+            {!hasIndependentFullMastery && variantKind !== 'fresh' && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playPortalOpen();
+                  resetArena(concept, 'fresh');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Try Fresh Alternative Challenge
+              </button>
+            )}
+            {variantKind === 'fresh' && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playTick();
+                  resetArena(concept, 'primary');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-semibold text-xs cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
+              >
+                Switch to Standard Challenge
+              </button>
+            )}
+          </div>
+
+          {persistedTags.length > 0 && (
+            <div data-testid="persisted-evidence-flags" className="flex flex-wrap gap-1.5">
+              {persistedTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="px-2 py-0.5 rounded-md bg-slate-950/70 border border-white/12 text-[11px] font-semibold"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <p className="text-slate-200 leading-relaxed">{lastEvidence.explanationSummary}</p>
+          {!hasIndependentFullMastery && (
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              <strong className="text-amber-200">To earn remaining evidence:</strong>{' '}
+              {lastEvidence.remainingRequirements}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Active Fresh Challenge Notice */}
+      {variantKind === 'fresh' && (
+        <div
+          data-testid="fresh-variant-banner"
+          className="rounded-xl bg-emerald-500/12 border border-emerald-400/35 px-4 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            <strong className="text-emerald-300">Fresh Alternative Challenge active:</strong> Solve this new builder item on your first try and all 3 fresh missions without hints to qualify for Independent Full Mastery (3/3★).
+          </span>
+        </div>
+      )}
+
       {/* PHASE 1: TACTILE INTERACTIVE MANIPULATIVE CHALLENGE */}
       {phase === 'builder' && (
         <div className="glass-card rounded-2xl p-5 space-y-4 border border-white/12">
           <div className="space-y-1">
-            <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> Hands-On Interactive Challenge
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> Hands-On Interactive Challenge
+              </div>
+              {builderWasAssistedInAttempt && (
+                <span
+                  data-testid="attempt-assistance-status"
+                  className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[11px] font-bold text-amber-200"
+                >
+                  Assisted practice recorded (
+                  {[
+                    builderHintUsed ? 'Hint Crystal used' : null,
+                    builderWrongSubmissions > 0
+                      ? `${builderWrongSubmissions} prior check${builderWrongSubmissions > 1 ? 's' : ''}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  )
+                </span>
+              )}
             </div>
             <h4 className="text-lg font-bold text-white">{builderTask.instruction}</h4>
             <p className="text-xs text-slate-400">{builderTask.storyContext}</p>
@@ -853,11 +1200,19 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           {renderInteractiveBuilder()}
 
           {showHint && (
-            <div className="rounded-xl bg-amber-500/12 border border-amber-400/30 p-3 text-xs text-amber-100 flex items-start gap-2">
-              <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                <strong>{stageMeta.mentorName}’s Hint:</strong> {builderTask.hint}
-              </span>
+            <div
+              data-testid="builder-hint-box"
+              className="rounded-xl bg-amber-500/12 border border-amber-400/30 p-3 text-xs text-amber-100 space-y-1"
+            >
+              <div className="flex items-start gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  <strong>{stageMeta.mentorName}’s Hint:</strong> {builderTask.hint}
+                </span>
+              </div>
+              <div className="text-[11px] text-amber-300/90 pl-6 font-semibold">
+                Hint exposure recorded: this builder now counts as assisted practice rather than independent full mastery.
+              </div>
             </div>
           )}
 
@@ -882,7 +1237,14 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
               ) : (
                 <XCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               )}
-              <span>{builderFeedback}</span>
+              <div className="space-y-1">
+                <span>{builderFeedback}</span>
+                {builderSolved && builderWasAssistedInAttempt && (
+                  <div className="text-[11px] text-amber-200 font-normal">
+                    Recorded as assisted builder practice (+{MASTERY_REWARDS.ASSISTED_BUILDER_SCORE} pts). Complete a Fresh Alternative Challenge unaided afterward to earn Independent Full Mastery.
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -891,6 +1253,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
               type="button"
               onClick={() => {
                 soundEngine.playTick();
+                if (!showHint) {
+                  setBuilderHintUsed(true);
+                }
                 setShowHint((h) => !h);
               }}
               className="px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer transition focus-visible:outline-2 focus-visible:outline-amber-300"
@@ -923,6 +1288,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                   soundEngine.playTick();
                   setPhase('questions');
                   setShowHint(false);
+                  setCurrentMissionHintUsed(false);
                 }}
                 className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 font-bold text-sm flex items-center gap-2 cursor-pointer shadow-lg shadow-amber-500/25 hover:brightness-110 transition focus-visible:outline-2 focus-visible:outline-amber-300"
               >
@@ -939,12 +1305,27 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-400">
               Builder Status:{' '}
-              <strong className={builderStatus === 'correct' ? 'text-emerald-300' : 'text-amber-300'}>
-                {builderStatus === 'correct' ? 'Solved' : builderStatus === 'skipped' ? 'Skipped' : 'Not Solved'}
+              <strong
+                className={
+                  builderStatus === 'correct' && !builderWasAssistedInAttempt
+                    ? 'text-emerald-300'
+                    : 'text-amber-300'
+                }
+              >
+                {builderStatus === 'correct'
+                  ? builderWasAssistedInAttempt
+                    ? 'Assisted Practice'
+                    : 'Solved Unaided'
+                  : builderStatus === 'skipped'
+                    ? 'Skipped'
+                    : 'Not Solved'}
               </strong>
             </span>
             <span className="text-slate-400">
               Mission {qIndex + 1} of {questions.length}
+              {missionHintsUsedCount > 0 || currentMissionHintUsed
+                ? ` · Hints used: ${missionHintsUsedCount + (currentMissionHintUsed && selectedOpt === null ? 1 : 0)}`
+                : ''}
             </span>
           </div>
 
@@ -995,9 +1376,17 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
           </div>
 
           {showHint && selectedOpt === null && (
-            <div className="rounded-xl bg-amber-500/12 border border-amber-400/30 p-3 text-xs text-amber-100 flex items-start gap-2">
-              <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{currentQ.hint}</span>
+            <div
+              data-testid="mission-hint-box"
+              className="rounded-xl bg-amber-500/12 border border-amber-400/30 p-3 text-xs text-amber-100 space-y-1"
+            >
+              <div className="flex items-start gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{currentQ.hint}</span>
+              </div>
+              <div className="text-[11px] text-amber-300/90 pl-6 font-semibold">
+                Mission hint recorded: this mission counts as assisted practice rather than independent mastery.
+              </div>
             </div>
           )}
 
@@ -1015,7 +1404,11 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                 {answeredCorrect ? (
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-300" aria-hidden="true" />
-                    <span>Brilliant Thinking!</span>
+                    <span>
+                      {currentMissionHintUsed
+                        ? `Correct with Mentor Hint (+${MASTERY_REWARDS.ASSISTED_MISSION_SCORE} Assisted Practice pts)`
+                        : 'Brilliant Independent Thinking!'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -1034,6 +1427,9 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
                 type="button"
                 onClick={() => {
                   soundEngine.playTick();
+                  if (!showHint) {
+                    setCurrentMissionHintUsed(true);
+                  }
                   setShowHint((h) => !h);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-300"
@@ -1053,7 +1449,7 @@ export const GameChallengeArena: React.FC<GameChallengeArenaProps> = ({
               >
                 {qIndex + 1 < questions.length
                   ? 'Next Mission'
-                  : projectedEval.assessedStars >= 1
+                  : projectedEval.assessedStars >= 1 && !projectedEval.wasAssisted
                     ? 'Claim Mastery Stars'
                     : 'Review Challenge Results'}
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />

@@ -16,14 +16,25 @@ export const ACTIVE_PROFILE_KEY = 'lumina_k12_active_profile_v2';
 /** Documented scoring and reward constants */
 export const MASTERY_REWARDS = {
   BUILDER_SCORE: 150,
+  ASSISTED_BUILDER_SCORE: 75,
   MISSION_BASE_SCORE: 100,
+  ASSISTED_MISSION_SCORE: 50,
   STREAK_BONUS_STEP: 25,
-  MAX_CHALLENGE_SCORE: 675, // 150 (builder, streak 1) + 150 (m1, s2) + 175 (m2, s3) + 200 (m3, s4)
-  FIRST_MASTERY_BONUS_XP: 45,
-  STAR_TIER_XP: 40, // per assessed star (max 3 * 40 = 120)
-  SCORE_XP_RATE: 0.2, // round(score * 0.2), max round(675 * 0.2) = 135
-  MAX_CONCEPT_MASTERY_XP: 300, // 45 + 120 + 135
-  PARTIAL_PRACTICE_XP: 15, // one-time practice reward for 1/4 partial evidence (0 mastery stars)
+  /** Clean unaided maximum: 150 (builder, s1) + 150 (m1, s2) + 175 (m2, s3) + 200 (m3, s4) = 675 */
+  MAX_CHALLENGE_SCORE: 675,
+  /** One-time bonus on first earning assessedStars >= 1 */
+  FIRST_MASTERY_BONUS_XP: 30,
+  /** One-time bonus strictly for clean 4/4 unaided Independent Full Mastery (zero hints, zero builder corrections) */
+  INDEPENDENT_FULL_MASTERY_BONUS_XP: 45,
+  /** Per assessed star tier (1★ = 30, 2★ = 60, 3★ = 90) */
+  STAR_TIER_XP: 30,
+  /** Mastery score XP rate strictly applied to independent score (round(675 * 0.2) = 135) */
+  SCORE_XP_RATE: 0.2,
+  /** Documented maximum Mastery XP per concept: 30 + 45 + 90 + 135 = 300 */
+  MAX_CONCEPT_MASTERY_XP: 300,
+  /** One-time practice reward for partial (1/4) or assisted practice runs */
+  PARTIAL_PRACTICE_XP: 15,
+  ASSISTED_PRACTICE_XP: 15,
   LENS_PRACTICE_XP: 10,
   LAB_PRACTICE_XP: 15,
 } as const;
@@ -35,12 +46,18 @@ export function createEmptyConceptProgress(): ConceptProgress {
     explored2D: false,
     stars: 0,
     assessedStars: 0,
+    hasIndependentFullMastery: false,
     bestScore: 0,
+    bestIndependentScore: 0,
     attempts: 0,
     assessedAttempts: 0,
     practiceCompletions: 0,
+    assistedAttempts: 0,
+    primaryExposedWithHelp: false,
     firstMasteryBonusClaimed: false,
+    independentFullMasteryBonusClaimed: false,
     practiceRewardClaimed: false,
+    assistedPracticeRewardClaimed: false,
     highestRewardedStars: 0,
     highestRewardedScore: 0,
     processedAttemptIds: [],
@@ -69,17 +86,41 @@ export function createEmptyLearnerProgress(): GameProgressState {
 export function createDemoShowcaseProgress(): GameProgressState {
   const countingEvidence: ChallengeEvidenceRecord = {
     attemptId: 'demo-seed-counting',
+    variantKind: 'primary',
+    variantLabel: 'Standard Challenge',
     builderStatus: 'correct',
+    builderHintUsed: false,
+    builderWrongSubmissions: 0,
+    builderIndependent: true,
+    builderAssisted: false,
+    builderFirstSubmission: {
+      values: { count: 8 },
+      passed: true,
+      feedbackStatus: 'correct',
+      hintExposedBeforeSubmission: false,
+    },
     missionCorrectCount: 3,
     missionTotalCount: 3,
+    missionHintsUsedCount: 0,
+    independentMissionCorrectCount: 3,
+    assistedMissionCorrectCount: 0,
+    missionEvidence: [],
+    independentCorrectCount: 4,
+    assistedCorrectCount: 0,
     totalCorrect: 4,
     totalItems: 4,
+    wasAssisted: false,
     score: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
+    independentScore: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
+    assistedScore: 0,
     assessedStars: 3,
-    outcome: 'mastered',
+    outcome: 'independent_full_mastery',
     masteryXpAwarded: MASTERY_REWARDS.MAX_CONCEPT_MASTERY_XP,
     practiceXpAwarded: 0,
     firstMasteryBonusAwarded: true,
+    independentFullMasteryBonusAwarded: true,
+    explanationSummary: 'Independent Full Mastery verified on all 4 items with zero hints.',
+    remainingRequirements: 'All mastery evidence complete for this topic.',
     completedAt: 1796000000000,
   };
 
@@ -89,12 +130,17 @@ export function createDemoShowcaseProgress(): GameProgressState {
     explored2D: true,
     stars: 3,
     assessedStars: 3,
+    hasIndependentFullMastery: true,
     bestScore: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
+    bestIndependentScore: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
     attempts: 1,
     assessedAttempts: 1,
     practiceCompletions: 0,
+    assistedAttempts: 0,
     firstMasteryBonusClaimed: true,
+    independentFullMasteryBonusClaimed: true,
     practiceRewardClaimed: false,
+    assistedPracticeRewardClaimed: false,
     highestRewardedStars: 3,
     highestRewardedScore: MASTERY_REWARDS.MAX_CHALLENGE_SCORE,
     lastEvidence: countingEvidence,
@@ -124,50 +170,217 @@ export function createDemoShowcaseProgress(): GameProgressState {
   };
 }
 
-/** Compute assessed mastery stars strictly from mathematical evidence. */
-export function evaluateAssessedStars(input: {
-  builderStatus: ChallengeEvidenceInput['builderStatus'];
-  missionCorrectCount: number;
-  missionTotalCount: number;
-  score: number;
-}): {
+export interface EvaluatedChallengeOutcome {
+  builderIndependent: boolean;
+  builderAssisted: boolean;
+  independentMissionCorrectCount: number;
+  assistedMissionCorrectCount: number;
+  independentCorrectCount: number;
+  assistedCorrectCount: number;
   totalCorrect: number;
   totalItems: number;
+  wasAssisted: boolean;
   assessedStars: number;
   outcome: ChallengeOutcomeKind;
-} {
+  explanationSummary: string;
+  remainingRequirements: string;
+}
+
+/**
+ * Evaluate assessed mastery strictly from independent vs. assisted mathematical evidence.
+ *
+ * Rules:
+ * - Zero score or zero correct answers -> 0 stars, `no_evidence`, 0 Mastery XP, 0 Practice XP.
+ * - Independent Full Mastery (3★ + Independent Bonus) requires ALL 4 items solved unaided:
+ *   builder solved on first try with zero hint exposure + all 3 missions answered correctly without hints.
+ * - Assisted items (hint exposed OR builder solved after prior incorrect submission) count as
+ *   assisted practice, never as independent full mastery.
+ * - Assessed stars 1★ and 2★ require >= 2 and >= 3 INDEPENDENTLY correct items respectively.
+ *   If assistance was used anywhere in the run, stars are strictly capped at 2★ (`assisted_mastery`
+ *   when independentItems >= 2, or `assisted_practice` with 0★ when independentItems < 2).
+ */
+export function evaluateAssessedStars(input: {
+  builderStatus: ChallengeEvidenceInput['builderStatus'];
+  builderHintUsed?: boolean;
+  builderWrongSubmissions?: number;
+  missionCorrectCount: number;
+  missionTotalCount: number;
+  missionHintsUsedCount?: number;
+  independentMissionCorrectCount?: number;
+  score: number;
+  priorStandardItemAssisted?: boolean;
+}): EvaluatedChallengeOutcome {
   const missionTotal = Math.max(1, Math.round(input.missionTotalCount));
   const missionCorrect = Math.max(0, Math.min(missionTotal, Math.round(input.missionCorrectCount)));
-  const builderCorrect = input.builderStatus === 'correct' ? 1 : 0;
-  const totalCorrect = builderCorrect + missionCorrect;
-  const totalItems = 1 + missionTotal;
+  const builderHintUsed = Boolean(input.builderHintUsed);
+  const builderWrongSubmissions = Math.max(0, Math.round(input.builderWrongSubmissions ?? 0));
+  const missionHintsUsed = Math.max(0, Math.min(missionTotal, Math.round(input.missionHintsUsedCount ?? 0)));
+  const priorStandardItemAssisted = Boolean(input.priorStandardItemAssisted);
 
-  // Zero score or zero correct evidence ALWAYS yields 0 mastery stars and no mastery!
+  const indMissions =
+    typeof input.independentMissionCorrectCount === 'number'
+      ? Math.max(0, Math.min(missionCorrect, Math.round(input.independentMissionCorrectCount)))
+      : Math.max(0, missionCorrect - missionHintsUsed);
+  const asstMissions = Math.max(0, missionCorrect - indMissions);
+
+  const builderCorrect = input.builderStatus === 'correct';
+  const builderIndependent = builderCorrect && !builderHintUsed && builderWrongSubmissions === 0;
+  const builderAssisted = builderCorrect && (builderHintUsed || builderWrongSubmissions > 0);
+
+  const independentCorrectCount = (builderIndependent ? 1 : 0) + indMissions;
+  const assistedCorrectCount = (builderAssisted ? 1 : 0) + asstMissions;
+  const totalCorrect = independentCorrectCount + assistedCorrectCount;
+  const totalItems = 1 + missionTotal;
+  const wasAssisted = builderHintUsed || builderWrongSubmissions > 0 || missionHintsUsed > 0;
+
+  // 1. Zero evidence
   if (input.score <= 0 || totalCorrect === 0) {
     return {
+      builderIndependent: false,
+      builderAssisted: false,
+      independentMissionCorrectCount: 0,
+      assistedMissionCorrectCount: 0,
+      independentCorrectCount: 0,
+      assistedCorrectCount: 0,
       totalCorrect: 0,
       totalItems,
+      wasAssisted,
       assessedStars: 0,
       outcome: 'no_evidence',
+      explanationSummary:
+        'No correct mathematical evidence was recorded (0/4). Zero mastery stars and zero mastery XP were awarded.',
+      remainingRequirements:
+        'Solve at least 2 items independently for Foundational Mastery (1★), or solve the builder on the first try plus all 3 missions without hints for Independent Full Mastery (3★).',
     };
   }
 
-  // Standard 4-item challenge (1 builder + 3 missions):
-  // 4/4 -> 3 stars (full mastery, requires independent correct builder + all 3 missions)
-  // 3/4 -> 2 stars (strong mastery)
-  // 2/4 -> 1 star (foundational mastery)
-  // 1/4 -> 0 stars (partial practice only — not enough evidence for mastery)
-  if (totalCorrect >= totalItems && input.builderStatus === 'correct') {
-    return { totalCorrect, totalItems, assessedStars: 3, outcome: 'mastered' };
+  // 2. Clean Unaided 4/4 -> Independent Full Mastery (3★ + Independent Bonus),
+  //    UNLESS this exact Standard Challenge item was already exposed with help in an earlier attempt.
+  if (independentCorrectCount >= totalItems && builderIndependent && !wasAssisted) {
+    if (priorStandardItemAssisted) {
+      return {
+        builderIndependent,
+        builderAssisted,
+        independentMissionCorrectCount: indMissions,
+        assistedMissionCorrectCount: asstMissions,
+        independentCorrectCount,
+        assistedCorrectCount,
+        totalCorrect,
+        totalItems,
+        wasAssisted: true,
+        assessedStars: 2,
+        outcome: 'assisted_mastery',
+        explanationSummary:
+          'You completed the Standard Challenge without new hints, but this item set was previously assisted in an earlier run. Replaying already-revealed items cannot grant Independent Full Mastery.',
+        remainingRequirements:
+          'Launch the Fresh Alternative Challenge and solve its new builder item on the first try plus all 3 fresh missions without hints to earn Independent Full Mastery (3/3★) and the +45 XP Independent Bonus.',
+      };
+    }
+    return {
+      builderIndependent,
+      builderAssisted,
+      independentMissionCorrectCount: indMissions,
+      assistedMissionCorrectCount: asstMissions,
+      independentCorrectCount,
+      assistedCorrectCount,
+      totalCorrect,
+      totalItems,
+      wasAssisted: false,
+      assessedStars: 3,
+      outcome: 'independent_full_mastery',
+      explanationSummary: `Independent Full Mastery achieved! You solved the builder on your first try and answered all ${missionTotal}/${missionTotal} missions correctly with zero hints.`,
+      remainingRequirements: 'Maximum documented independent mastery (3/3★, 675 score, 300 Mastery XP) reached for this concept.',
+    };
   }
-  const ratio = totalCorrect / totalItems;
-  if (ratio >= 0.75) {
-    return { totalCorrect, totalItems, assessedStars: 2, outcome: 'mastered' };
+
+  // Build specific reasons why independent full mastery was not reached
+  const assistanceNotes: string[] = [];
+  if (builderHintUsed) assistanceNotes.push('Hint Crystal was opened on the builder');
+  if (builderWrongSubmissions > 0) {
+    assistanceNotes.push(
+      `the builder required ${builderWrongSubmissions} prior correction${builderWrongSubmissions > 1 ? 's' : ''}`
+    );
   }
-  if (ratio >= 0.5) {
-    return { totalCorrect, totalItems, assessedStars: 1, outcome: 'mastered' };
+  if (input.builderStatus === 'skipped') assistanceNotes.push('the builder was skipped');
+  if (missionHintsUsed > 0) {
+    assistanceNotes.push(
+      `a hint was used on ${missionHintsUsed} mission${missionHintsUsed > 1 ? 's' : ''}`
+    );
   }
-  return { totalCorrect, totalItems, assessedStars: 0, outcome: 'practice_only' };
+  const wrongMissions = missionTotal - missionCorrect;
+  if (wrongMissions > 0) {
+    assistanceNotes.push(`${wrongMissions} mission${wrongMissions > 1 ? 's were' : ' was'} missed`);
+  }
+  const reasonsText = assistanceNotes.join('; ');
+
+  // 3. Assessed Stars strictly from INDEPENDENT correct evidence (capped at 2★ whenever assisted)
+  const indRatio = independentCorrectCount / totalItems;
+  if (indRatio >= 0.75) {
+    // 3/4 independent items -> 2★
+    const outcome: ChallengeOutcomeKind = wasAssisted ? 'assisted_mastery' : 'mastered';
+    return {
+      builderIndependent,
+      builderAssisted,
+      independentMissionCorrectCount: indMissions,
+      assistedMissionCorrectCount: asstMissions,
+      independentCorrectCount,
+      assistedCorrectCount,
+      totalCorrect,
+      totalItems,
+      wasAssisted,
+      assessedStars: 2,
+      outcome,
+      explanationSummary: wasAssisted
+        ? `Assisted practice recorded (${totalCorrect}/${totalItems} solved, ${independentCorrectCount}/${totalItems} independently) because ${reasonsText}. Partial assessed mastery (2/3★) is credited for your unaided answers, without the Independent Full-Mastery award.`
+        : `Strong assessed mastery (2/3★) earned with ${independentCorrectCount}/${totalItems} independently correct answers (${reasonsText}).`,
+      remainingRequirements:
+        'Complete a Fresh Alternative Challenge with a first-try unaided builder solve and all 3 missions correct without hints to earn Independent Full Mastery (3/3★) and the +45 XP Independent Bonus.',
+    };
+  }
+
+  if (indRatio >= 0.5) {
+    // 2/4 independent items -> 1★
+    const outcome: ChallengeOutcomeKind = wasAssisted ? 'assisted_mastery' : 'mastered';
+    return {
+      builderIndependent,
+      builderAssisted,
+      independentMissionCorrectCount: indMissions,
+      assistedMissionCorrectCount: asstMissions,
+      independentCorrectCount,
+      assistedCorrectCount,
+      totalCorrect,
+      totalItems,
+      wasAssisted,
+      assessedStars: 1,
+      outcome,
+      explanationSummary: wasAssisted
+        ? `Assisted practice recorded (${totalCorrect}/${totalItems} solved, ${independentCorrectCount}/${totalItems} independently) because ${reasonsText}. Foundational assessed mastery (1/3★) is credited for your unaided answers.`
+        : `Foundational assessed mastery (1/3★) earned with ${independentCorrectCount}/${totalItems} independently correct answers (${reasonsText}).`,
+      remainingRequirements:
+        'Earn 3/4 independent items for 2★, or complete a Fresh Alternative Challenge cleanly (first-try unaided builder + 3 unhinted missions) for Independent Full Mastery (3/3★).',
+    };
+  }
+
+  // 4. Fewer than 2 independent items -> 0 assessed stars (assisted practice or partial practice only)
+  const outcome: ChallengeOutcomeKind = wasAssisted ? 'assisted_practice' : 'practice_only';
+  return {
+    builderIndependent,
+    builderAssisted,
+    independentMissionCorrectCount: indMissions,
+    assistedMissionCorrectCount: asstMissions,
+    independentCorrectCount,
+    assistedCorrectCount,
+    totalCorrect,
+    totalItems,
+    wasAssisted,
+    assessedStars: 0,
+    outcome,
+    explanationSummary: wasAssisted
+      ? `Assisted practice recorded (${totalCorrect}/${totalItems} solved, ${independentCorrectCount}/${totalItems} independently) because ${reasonsText}. Assisted work earns practice credit only — 0 assessed mastery stars.`
+      : `Partial practice recorded (${independentCorrectCount}/${totalItems} independently correct). At least 2/${totalItems} independent answers are required for assessed mastery.`,
+    remainingRequirements:
+      'Try a Fresh Alternative Challenge without hints: solve at least 2 items independently for 1★ (unlocks Campaign gates), or all 4 cleanly for 3/3★ Independent Full Mastery.',
+  };
 }
 
 /** Read verified assessed stars (0..3) for a concept consistently everywhere. */
@@ -191,7 +404,10 @@ export function recomputeBadges(concepts: Record<string, ConceptProgress>): stri
   if (entries.some((c) => c.completedLenses.length >= 3)) badges.push('multi-lens-thinker');
   if (entries.some((c) => c.explored3D)) badges.push('spatial-sculptor');
   if (entries.some((c) => c.explored2D)) badges.push('motion-watcher');
-  if (assessedEntries.some((c) => c.assessedStars === 3)) badges.push('perfect-constellation');
+  // 3-Star Independent Mastery badge strictly requires verified independent full mastery!
+  if (assessedEntries.some((c) => c.assessedStars === 3 && c.hasIndependentFullMastery)) {
+    badges.push('perfect-constellation');
+  }
   if (assessedEntries.length >= 5) badges.push('k12-voyager');
   if (assessedEntries.length >= 12) badges.push('grand-architect');
 
@@ -212,45 +428,98 @@ export function applyChallengeSubmission(
     return { nextState: prev, evidence: existing.lastEvidence, duplicate: true };
   }
 
-  const sanitizedScore = Math.max(0, Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, Math.round(input.score)));
+  const sanitizedScore = Math.max(
+    0,
+    Math.min(MASTERY_REWARDS.MAX_CHALLENGE_SCORE, Math.round(input.score))
+  );
+
+  const variantKind = input.variantKind ?? 'primary';
+  const priorStandardItemAssisted =
+    variantKind === 'primary' &&
+    Boolean(existing.primaryExposedWithHelp) &&
+    !existing.hasIndependentFullMastery;
+
   const evalRes = evaluateAssessedStars({
     builderStatus: input.builderStatus,
+    builderHintUsed: input.builderHintUsed,
+    builderWrongSubmissions: input.builderWrongSubmissions,
     missionCorrectCount: input.missionCorrectCount,
     missionTotalCount: input.missionTotalCount,
+    missionHintsUsedCount: input.missionHintsUsedCount,
+    independentMissionCorrectCount: input.independentMissionCorrectCount,
     score: sanitizedScore,
+    priorStandardItemAssisted,
   });
+
+  // Separate independent score (eligible for mastery XP) from assisted score (practice only)
+  const sanitizedAssistedScore = Math.max(
+    0,
+    Math.min(sanitizedScore, Math.round(input.assistedScore ?? 0))
+  );
+  const rawIndependentScore =
+    typeof input.independentScore === 'number'
+      ? Math.max(0, Math.min(sanitizedScore, Math.round(input.independentScore)))
+      : Math.max(0, sanitizedScore - sanitizedAssistedScore);
+  // If replaying a previously-assisted Standard item, cap newly rewarded score at the already-rewarded threshold
+  // (or 450, the assisted 2-star ceiling) so replaying an exposed item cannot farm the full-mastery score XP.
+  const sanitizedIndependentScore = priorStandardItemAssisted
+    ? Math.min(rawIndependentScore, Math.max(existing.highestRewardedScore, 450))
+    : rawIndependentScore;
 
   let masteryXpAwarded = 0;
   let practiceXpAwarded = 0;
   let firstMasteryBonusAwarded = false;
+  let independentFullMasteryBonusAwarded = false;
+
   let firstMasteryBonusClaimed = existing.firstMasteryBonusClaimed;
+  let independentFullMasteryBonusClaimed = existing.independentFullMasteryBonusClaimed;
   let practiceRewardClaimed = existing.practiceRewardClaimed;
+  let assistedPracticeRewardClaimed = existing.assistedPracticeRewardClaimed;
   let highestRewardedStars = existing.highestRewardedStars;
   let highestRewardedScore = existing.highestRewardedScore;
 
-  if (evalRes.outcome === 'mastered') {
-    // 1. One-time first-mastery bonus (never awarded twice!)
+  const earnedMastery = evalRes.assessedStars >= 1;
+
+  if (earnedMastery) {
+    // 1. One-time first-completion mastery bonus (never awarded twice!)
     if (!firstMasteryBonusClaimed) {
       masteryXpAwarded += MASTERY_REWARDS.FIRST_MASTERY_BONUS_XP;
       firstMasteryBonusClaimed = true;
       firstMasteryBonusAwarded = true;
     }
-    // 2. Incremental star-tier mastery XP (only for NEWLY reached star tiers)
+    // 2. One-time Independent Full Mastery bonus (ONLY on clean 4/4 unaided 3★!)
+    if (evalRes.outcome === 'independent_full_mastery' && !independentFullMasteryBonusClaimed) {
+      masteryXpAwarded += MASTERY_REWARDS.INDEPENDENT_FULL_MASTERY_BONUS_XP;
+      independentFullMasteryBonusClaimed = true;
+      independentFullMasteryBonusAwarded = true;
+    }
+    // 3. Incremental star-tier mastery XP (only for newly gained assessed star tiers)
     const starDelta = Math.max(0, evalRes.assessedStars - highestRewardedStars);
     if (starDelta > 0) {
       masteryXpAwarded += starDelta * MASTERY_REWARDS.STAR_TIER_XP;
       highestRewardedStars = evalRes.assessedStars;
     }
-    // 3. Incremental score mastery XP (only for NEW best assessed score above prior rewarded score)
-    const scoreDelta = Math.max(0, sanitizedScore - highestRewardedScore);
+    // 4. Incremental score mastery XP strictly on INDEPENDENT score above prior rewarded score
+    const scoreDelta = Math.max(0, sanitizedIndependentScore - highestRewardedScore);
     if (scoreDelta > 0) {
       masteryXpAwarded += Math.round(scoreDelta * MASTERY_REWARDS.SCORE_XP_RATE);
-      highestRewardedScore = sanitizedScore;
+      highestRewardedScore = sanitizedIndependentScore;
+    }
+    // One-time assisted practice credit if this run also involved assisted practice items
+    if (evalRes.assistedCorrectCount > 0 && !assistedPracticeRewardClaimed) {
+      practiceXpAwarded += MASTERY_REWARDS.ASSISTED_PRACTICE_XP;
+      assistedPracticeRewardClaimed = true;
+    }
+  } else if (evalRes.outcome === 'assisted_practice') {
+    // Assisted work below mastery threshold: one-time Practice XP, ZERO mastery stars & ZERO mastery XP
+    if (!assistedPracticeRewardClaimed) {
+      practiceXpAwarded += MASTERY_REWARDS.ASSISTED_PRACTICE_XP;
+      assistedPracticeRewardClaimed = true;
     }
   } else if (evalRes.outcome === 'practice_only') {
-    // Partial positive evidence (1/4): modest one-time Practice XP, ZERO mastery stars & ZERO mastery XP!
+    // Partial positive evidence (1/4): modest one-time Practice XP, ZERO mastery stars & ZERO mastery XP
     if (!practiceRewardClaimed) {
-      practiceXpAwarded = MASTERY_REWARDS.PARTIAL_PRACTICE_XP;
+      practiceXpAwarded += MASTERY_REWARDS.PARTIAL_PRACTICE_XP;
       practiceRewardClaimed = true;
     }
   }
@@ -260,31 +529,65 @@ export function applyChallengeSubmission(
   const completedAt = input.completedAt ?? Date.now();
   const evidence: ChallengeEvidenceRecord = {
     attemptId: input.attemptId,
+    variantKind: input.variantKind ?? 'primary',
+    variantLabel:
+      input.variantLabel ??
+      ((input.variantKind ?? 'primary') === 'fresh' ? 'Fresh Alternative Challenge' : 'Standard Challenge'),
     builderStatus: input.builderStatus,
+    builderHintUsed: Boolean(input.builderHintUsed),
+    builderWrongSubmissions: Math.max(0, Math.round(input.builderWrongSubmissions ?? 0)),
+    builderIndependent: evalRes.builderIndependent,
+    builderAssisted: evalRes.builderAssisted,
+    builderFirstSubmission: input.builderFirstSubmission ?? null,
     missionCorrectCount: Math.max(0, Math.round(input.missionCorrectCount)),
     missionTotalCount: Math.max(1, Math.round(input.missionTotalCount)),
+    missionHintsUsedCount: Math.max(0, Math.round(input.missionHintsUsedCount ?? 0)),
+    independentMissionCorrectCount: evalRes.independentMissionCorrectCount,
+    assistedMissionCorrectCount: evalRes.assistedMissionCorrectCount,
+    missionEvidence: input.missionEvidence ?? [],
+    independentCorrectCount: evalRes.independentCorrectCount,
+    assistedCorrectCount: evalRes.assistedCorrectCount,
     totalCorrect: evalRes.totalCorrect,
     totalItems: evalRes.totalItems,
+    wasAssisted: evalRes.wasAssisted,
     score: sanitizedScore,
+    independentScore: sanitizedIndependentScore,
+    assistedScore: sanitizedAssistedScore,
     assessedStars: evalRes.assessedStars,
     outcome: evalRes.outcome,
     masteryXpAwarded,
     practiceXpAwarded,
     firstMasteryBonusAwarded,
+    independentFullMasteryBonusAwarded,
+    explanationSummary: evalRes.explanationSummary,
+    remainingRequirements: evalRes.remainingRequirements,
     completedAt,
   };
 
   const nextAssessedStars = Math.max(existing.assessedStars, evalRes.assessedStars);
+  const nextHasIndependentFullMastery =
+    existing.hasIndependentFullMastery || evalRes.outcome === 'independent_full_mastery';
+
+  const nextPrimaryExposedWithHelp =
+    Boolean(existing.primaryExposedWithHelp) ||
+    (variantKind === 'primary' && evalRes.wasAssisted);
+
   const nextConcept: ConceptProgress = {
     ...existing,
     stars: nextAssessedStars,
     assessedStars: nextAssessedStars,
+    hasIndependentFullMastery: nextHasIndependentFullMastery,
     bestScore: Math.max(existing.bestScore, sanitizedScore),
+    bestIndependentScore: Math.max(existing.bestIndependentScore, sanitizedIndependentScore),
     attempts: existing.attempts + 1,
-    assessedAttempts: existing.assessedAttempts + (evalRes.outcome === 'mastered' ? 1 : 0),
-    practiceCompletions: existing.practiceCompletions + (evalRes.outcome !== 'mastered' ? 1 : 0),
+    assessedAttempts: existing.assessedAttempts + (earnedMastery ? 1 : 0),
+    practiceCompletions: existing.practiceCompletions + (!earnedMastery ? 1 : 0),
+    assistedAttempts: existing.assistedAttempts + (evalRes.wasAssisted ? 1 : 0),
+    primaryExposedWithHelp: nextPrimaryExposedWithHelp,
     firstMasteryBonusClaimed,
+    independentFullMasteryBonusClaimed,
     practiceRewardClaimed,
+    assistedPracticeRewardClaimed,
     highestRewardedStars,
     highestRewardedScore,
     legacyPracticeOnly: nextAssessedStars >= 1 ? false : existing.legacyPracticeOnly,
@@ -305,7 +608,7 @@ export function applyChallengeSubmission(
     practiceXp: nextPracticeXp,
     masteryXp: nextMasteryXp,
     xp: nextPracticeXp + nextMasteryXp,
-    streakDays: prev.streakDays === 0 && evalRes.outcome === 'mastered' ? 1 : prev.streakDays,
+    streakDays: prev.streakDays === 0 && earnedMastery ? 1 : prev.streakDays,
     concepts: nextConcepts,
     unlockedBadges: recomputeBadges(nextConcepts),
   };
@@ -392,11 +695,6 @@ interface LegacyProgressV1 {
   unlockedBadges?: string[];
 }
 
-/**
- * Detects the exact v1 default seeded tutorial record on `k-counting-subitizing`.
- * In v1, DEFAULT_PROGRESS pre-populated k-counting-subitizing with stars:1, bestScore:100,
- * attempts:1, completedLenses:['concrete'], explored3D:false, explored2D:false, and no lastPlayedAt.
- */
 function isLegacySeededTutorialConcept(conceptId: string, entry: LegacyConceptV1): boolean {
   if (conceptId !== 'k-counting-subitizing') return false;
   const lenses = Array.isArray(entry.completedLenses) ? entry.completedLenses : [];
@@ -413,19 +711,7 @@ function isLegacySeededTutorialConcept(conceptId: string, entry: LegacyConceptV1
 }
 
 /**
- * Schema-aware upgrade from legacy v1 progress payloads (or partial v2 payloads) to v2.
- *
- * Rules:
- * 1. Legacy untouched seeded tutorial (`k-counting-subitizing` seed, 120 XP, `first-spark`) is removed
- *    from genuine learner mastery so new/migrated learners don't inherit fake tutorial mastery.
- * 2. Zero-evidence completions (`bestScore <= 0` despite `stars >= 1`) are downgraded to
- *    `assessedStars: 0`, `legacyPracticeOnly: true`, `masteryXp: 0`.
- * 3. Records with ambiguous/insufficient score provenance (e.g., `attempts < 1`, or `bestScore < 250`
- *    where a single correct item could not prove 2/4 mastery in v1) are preserved as prior practice
- *    (`legacyPracticeOnly: true`, `assessedStars: 0`) rather than inflating assessed mastery.
- * 4. Genuine prior achievements (`attempts >= 1` and score evidence >= 250) preserve verified
- *    assessed stars (capped strictly by what the score supports: >=600 -> up to 3★, >=425 -> up to 2★,
- *    >=250 -> 1★), set `firstMasteryBonusClaimed: true`, and compute exact mastery XP + badges.
+ * Schema-aware upgrade from legacy v1 progress payloads (or earlier v2 payloads) to current v2.
  */
 export function migrateProgressPayload(
   raw: unknown,
@@ -440,7 +726,7 @@ export function migrateProgressPayload(
 
   const parsed = raw as Partial<GameProgressState> & LegacyProgressV1;
 
-  // Already schema v2 — normalize defensively and return
+  // Already schema v2 — normalize defensively (preserving persisted assisted/independent evidence)
   if (parsed.schemaVersion === 2 && parsed.concepts && typeof parsed.concepts === 'object') {
     const normalizedConcepts: Record<string, ConceptProgress> = {};
     for (const [id, c] of Object.entries(parsed.concepts)) {
@@ -448,16 +734,35 @@ export function migrateProgressPayload(
       const assessed = c.legacyPracticeOnly
         ? 0
         : Math.max(0, Math.min(3, Math.floor(c.assessedStars ?? 0)));
+      const inferredFullMastery =
+        typeof c.hasIndependentFullMastery === 'boolean'
+          ? c.hasIndependentFullMastery
+          : assessed === 3 && !(c.lastEvidence?.wasAssisted ?? false);
+
       normalizedConcepts[id] = {
         ...createEmptyConceptProgress(),
         ...c,
         completedLenses: Array.isArray(c.completedLenses) ? c.completedLenses : [],
         stars: assessed,
         assessedStars: assessed,
+        hasIndependentFullMastery: inferredFullMastery,
+        independentFullMasteryBonusClaimed:
+          typeof c.independentFullMasteryBonusClaimed === 'boolean'
+            ? c.independentFullMasteryBonusClaimed
+            : inferredFullMastery,
         bestScore: Math.max(0, Math.round(c.bestScore ?? 0)),
+        bestIndependentScore: Math.max(
+          0,
+          Math.round(c.bestIndependentScore ?? (c.lastEvidence?.wasAssisted ? 0 : c.bestScore ?? 0))
+        ),
         attempts: Math.max(0, Math.round(c.attempts ?? 0)),
         assessedAttempts: Math.max(0, Math.round(c.assessedAttempts ?? 0)),
         practiceCompletions: Math.max(0, Math.round(c.practiceCompletions ?? 0)),
+        assistedAttempts: Math.max(0, Math.round(c.assistedAttempts ?? 0)),
+        primaryExposedWithHelp: Boolean(
+          c.primaryExposedWithHelp ||
+            (c.lastEvidence?.variantKind === 'primary' && c.lastEvidence?.wasAssisted)
+        ),
         processedAttemptIds: Array.isArray(c.processedAttemptIds) ? c.processedAttemptIds : [],
       };
     }
@@ -496,8 +801,8 @@ export function migrateProgressPayload(
     }
 
     const lenses = Array.isArray(legacy.completedLenses)
-      ? legacy.completedLenses.filter((l): l is ExplanationLens =>
-          l === 'concrete' || l === 'visual' || l === 'formal'
+      ? legacy.completedLenses.filter(
+          (l): l is ExplanationLens => l === 'concrete' || l === 'visual' || l === 'formal'
         )
       : [];
     const explored3D = Boolean(legacy.explored3D);
@@ -506,13 +811,10 @@ export function migrateProgressPayload(
     const bestScore = Math.max(0, Math.round(legacy.bestScore ?? 0));
     const rawStars = Math.max(0, Math.min(3, Math.floor(legacy.stars ?? 0)));
 
-    // Exploration practice XP
     practiceXp += lenses.length * MASTERY_REWARDS.LENS_PRACTICE_XP;
     if (explored3D) practiceXp += MASTERY_REWARDS.LAB_PRACTICE_XP;
     if (explored2D) practiceXp += MASTERY_REWARDS.LAB_PRACTICE_XP;
 
-    // Assess verifiable evidence strength from v1 fields:
-    // In v1: 2+/4 correct required score >= 250; 3/4 required >= 425; 4/4 gave 675 (or >= 600).
     let verifiedStars = 0;
     if (attempts >= 1 && rawStars >= 1 && bestScore >= 250) {
       if (rawStars >= 3 && bestScore >= 600) {
@@ -525,19 +827,20 @@ export function migrateProgressPayload(
     }
 
     const isGenuineMastery = verifiedStars >= 1;
-    const isAmbiguousOrZeroPractice = !isGenuineMastery && (attempts >= 1 || rawStars >= 1 || bestScore > 0);
+    const isGenuineFullMastery = verifiedStars === 3;
+    const isAmbiguousOrZeroPractice =
+      !isGenuineMastery && (attempts >= 1 || rawStars >= 1 || bestScore > 0);
 
-    let conceptMasteryXp = 0;
     let conceptPracticeRewardClaimed = false;
+    const cappedScore = Math.min(bestScore, MASTERY_REWARDS.MAX_CHALLENGE_SCORE);
 
     if (isGenuineMastery) {
-      conceptMasteryXp =
+      masteryXp +=
         MASTERY_REWARDS.FIRST_MASTERY_BONUS_XP +
+        (isGenuineFullMastery ? MASTERY_REWARDS.INDEPENDENT_FULL_MASTERY_BONUS_XP : 0) +
         verifiedStars * MASTERY_REWARDS.STAR_TIER_XP +
-        Math.round(Math.min(bestScore, MASTERY_REWARDS.MAX_CHALLENGE_SCORE) * MASTERY_REWARDS.SCORE_XP_RATE);
-      masteryXp += conceptMasteryXp;
+        Math.round(cappedScore * MASTERY_REWARDS.SCORE_XP_RATE);
     } else if (attempts >= 1 && bestScore > 0) {
-      // Positive partial score below mastery threshold (ambiguous provenance): prior practice credit only
       practiceXp += MASTERY_REWARDS.PARTIAL_PRACTICE_XP;
       conceptPracticeRewardClaimed = true;
     }
@@ -548,14 +851,19 @@ export function migrateProgressPayload(
       explored2D,
       stars: verifiedStars,
       assessedStars: verifiedStars,
+      hasIndependentFullMastery: isGenuineFullMastery,
       bestScore,
+      bestIndependentScore: isGenuineMastery ? cappedScore : 0,
       attempts,
       assessedAttempts: isGenuineMastery ? 1 : 0,
       practiceCompletions: isGenuineMastery ? Math.max(0, attempts - 1) : attempts,
+      assistedAttempts: 0,
       firstMasteryBonusClaimed: isGenuineMastery,
+      independentFullMasteryBonusClaimed: isGenuineFullMastery,
       practiceRewardClaimed: conceptPracticeRewardClaimed,
+      assistedPracticeRewardClaimed: false,
       highestRewardedStars: verifiedStars,
-      highestRewardedScore: isGenuineMastery ? Math.min(bestScore, MASTERY_REWARDS.MAX_CHALLENGE_SCORE) : 0,
+      highestRewardedScore: isGenuineMastery ? cappedScore : 0,
       legacyPracticeOnly: isAmbiguousOrZeroPractice ? true : undefined,
       lastPlayedAt: legacy.lastPlayedAt,
       processedAttemptIds: [],
@@ -588,10 +896,21 @@ export function summarizeProgress(progress: GameProgressState) {
     0
   );
   const masteredCount = entries.filter((c) => !c.legacyPracticeOnly && c.assessedStars >= 1).length;
+  const fullMasteryCount = entries.filter(
+    (c) => !c.legacyPracticeOnly && c.assessedStars === 3 && c.hasIndependentFullMastery
+  ).length;
   const totalAttempts = entries.reduce((acc, c) => acc + c.attempts, 0);
+  const assistedAttempts = entries.reduce((acc, c) => acc + (c.assistedAttempts ?? 0), 0);
   const practiceOnlyCount = entries.filter(
     (c) => (c.legacyPracticeOnly || c.practiceCompletions > 0) && c.assessedStars === 0
   ).length;
 
-  return { totalStars, masteredCount, totalAttempts, practiceOnlyCount };
+  return {
+    totalStars,
+    masteredCount,
+    fullMasteryCount,
+    totalAttempts,
+    assistedAttempts,
+    practiceOnlyCount,
+  };
 }
